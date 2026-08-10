@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("photoboothC")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Release")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+66e10fb7b3350e012168ab0a784462c20c4eb84f")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+a54431f319174d4c1bbb7ab054bdadcf99c95191")]
 [assembly: System.Reflection.AssemblyProductAttribute("photoboothC")]
 [assembly: System.Reflection.AssemblyTitleAttribute("photoboothC")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

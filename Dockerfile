@@ -13,7 +13,7 @@ COPY . ./
 RUN dotnet publish photoboothC.csproj \
     --configuration Release \
     --runtime win-x64 \
-    --self-contained false \
+    --self-contained true \
     --no-restore \
     --property:EnableWindowsTargeting=true \
     --output /app/publish
