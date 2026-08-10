@@ -1,0 +1,9 @@
+.git
+.gitignore
+.vs
+.vscode
+artifacts
+bin
+obj
+*.user
+*.suo
