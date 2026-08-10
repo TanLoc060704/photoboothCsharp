@@ -15,7 +15,7 @@ RUN dotnet publish photoboothC.csproj \
     --runtime win-x64 \
     --self-contained true \
     --no-restore \
-    --property:EnableWindowsTargeting=true \
+    --property:EnableWindowsTargeting=true \ 
     --output /app/publish
 
 # Running this stage copies the Windows artifact to the Compose-mounted folder.
