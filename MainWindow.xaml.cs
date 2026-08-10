@@ -72,6 +72,9 @@ namespace photoboothC
         public static extern uint EdsSetObjectEventHandler(IntPtr inCameraRef, uint inEvent,
             EdsObjectEventHandler inObjectEventHandler, IntPtr inContext);
 
+        [DllImport("EDSDK.dll", EntryPoint = "EdsGetEvent", CallingConvention = CallingConvention.StdCall)]
+        public static extern uint EdsGetEvent();
+
         [DllImport("EDSDK.dll", EntryPoint = "EdsSetCapacity", CallingConvention = CallingConvention.StdCall)]
         public static extern uint EdsSetCapacity(IntPtr inCameraRef, EdsCapacity inCapacity);
 
@@ -83,6 +86,9 @@ namespace photoboothC
 
         [DllImport("EDSDK.dll", EntryPoint = "EdsDownloadComplete", CallingConvention = CallingConvention.StdCall)]
         public static extern uint EdsDownloadComplete(IntPtr inDirItemRef);
+
+        [DllImport("EDSDK.dll", EntryPoint = "EdsDownloadCancel", CallingConvention = CallingConvention.StdCall)]
+        public static extern uint EdsDownloadCancel(IntPtr inDirItemRef);
 
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]
         public delegate uint EdsObjectEventHandler(uint inEvent, IntPtr inRef, IntPtr inContext);
@@ -121,7 +127,7 @@ namespace photoboothC
         private const uint EdsPropertyID_Evf_Mode = 0x00000501;
         private const uint EdsPropertyID_Evf_OutputDevice = 0x00000500;
         private const uint EdsPropertyID_SaveTo = 0x0000000B;
-        private const uint EdsSaveTo_Both = 3;
+        private const uint EdsSaveTo_Host = 2;
         private const uint EdsObjectEvent_All = 0x00000200;
         private const uint EdsObjectEvent_DirItemRequestTransfer = 0x00000208;
         private const uint EdsError_TakePictureAfNg = 0x00008D01;
@@ -293,6 +299,15 @@ namespace photoboothC
                     return;
                 }
 
+                string extension = Path.GetExtension(info.FileName);
+                if (!extension.Equals(".jpg", StringComparison.OrdinalIgnoreCase) &&
+                    !extension.Equals(".jpeg", StringComparison.OrdinalIgnoreCase))
+                {
+                    EdsDownloadCancel(directoryItemRef);
+                    SetTitle($"Bỏ qua file không phải JPEG: {info.FileName}");
+                    return;
+                }
+
                 err = EdsCreateMemoryStream(info.Size, out streamRef);
                 if (err != 0)
                 {
@@ -416,8 +431,8 @@ namespace photoboothC
                     return;
                 }
 
-                // Vẫn lưu trên thẻ và đồng thời yêu cầu camera chuyển file về backend.
-                uint saveTo = EdsSaveTo_Both;
+                // Host buộc camera phát DirItemRequestTransfer để backend tải ảnh ngay.
+                uint saveTo = EdsSaveTo_Host;
                 err = EdsSetPropertyData(cameraRef, EdsPropertyID_SaveTo, 0,
                     sizeof(uint), ref saveTo);
                 if (err != 0)
@@ -500,6 +515,12 @@ namespace photoboothC
                     {
                         lock (cameraLock)
                         {
+                            // Session được mở trên worker thread không có Windows message loop.
+                            // Chủ động dispatch callback object event (ảnh vừa chụp) qua EdsGetEvent.
+                            uint eventErr = EdsGetEvent();
+                            if (eventErr != 0 && ++consecutiveErrors % 90 == 0)
+                                SetTitle($"EdsGetEvent Error: 0x{eventErr:X8}");
+
                             // Khởi tạo Stream dung lượng 3MB cho mỗi frame riêng biệt
                             uint streamErr = EdsCreateMemoryStream(3 * 1024 * 1024, out streamRef);
                             if (streamErr == 0)
