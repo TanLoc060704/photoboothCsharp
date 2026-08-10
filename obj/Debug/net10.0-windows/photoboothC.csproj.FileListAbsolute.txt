@@ -18,3 +18,15 @@ D:\photobook\photoboothC\obj\Debug\net10.0-windows\refint\photoboothC.dll
 D:\photobook\photoboothC\obj\Debug\net10.0-windows\photoboothC.pdb
 D:\photobook\photoboothC\obj\Debug\net10.0-windows\photoboothC.genruntimeconfig.cache
 D:\photobook\photoboothC\obj\Debug\net10.0-windows\ref\photoboothC.dll
+D:\photobook\photoboothC\obj\Debug\net10.0-windows\photoboothC.sourcelink.json
+C:\Users\TECHNI~1\AppData\Local\Temp\photoboothC-codex-verify\EDSDK.dll
+C:\Users\TECHNI~1\AppData\Local\Temp\photoboothC-codex-verify\photoboothC.deps.json
+C:\Users\TECHNI~1\AppData\Local\Temp\photoboothC-codex-verify\photoboothC.runtimeconfig.json
+C:\Users\TECHNI~1\AppData\Local\Temp\photoboothC-codex-verify\photoboothC.dll
+C:\Users\TECHNI~1\AppData\Local\Temp\photoboothC-codex-verify\photoboothC.pdb
+D:\photobook\photoboothC-build-check\EDSDK.dll
+D:\photobook\photoboothC-build-check\photoboothC.exe
+D:\photobook\photoboothC-build-check\photoboothC.deps.json
+D:\photobook\photoboothC-build-check\photoboothC.runtimeconfig.json
+D:\photobook\photoboothC-build-check\photoboothC.dll
+D:\photobook\photoboothC-build-check\photoboothC.pdb

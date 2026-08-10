@@ -1,7 +1,12 @@
 ﻿using System;
 using System.IO;
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.WebSockets;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
+using System.Threading.Channels;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Media.Imaging;
@@ -42,8 +47,11 @@ namespace photoboothC
         [DllImport("EDSDK.dll", EntryPoint = "EdsSetPropertyData", CallingConvention = CallingConvention.StdCall)]
         public static extern uint EdsSetPropertyData(IntPtr inRef, uint inPropertyID, int inIndex, uint inSize, ref uint inPropertyData);
 
+        [DllImport("EDSDK.dll", EntryPoint = "EdsGetPropertyData", CallingConvention = CallingConvention.StdCall)]
+        public static extern uint EdsGetPropertyData(IntPtr inRef, uint inPropertyID, int inIndex, uint inPropertySize, out uint outPropertyData);
+
         [DllImport("EDSDK.dll", EntryPoint = "EdsCreateMemoryStream", CallingConvention = CallingConvention.StdCall)]
-        public static extern uint EdsCreateMemoryStream(uint inBufferSize, out IntPtr outStreamRef);
+        public static extern uint EdsCreateMemoryStream(ulong inBufferSize, out IntPtr outStreamRef);
 
         [DllImport("EDSDK.dll", EntryPoint = "EdsCreateEvfImageRef", CallingConvention = CallingConvention.StdCall)]
         public static extern uint EdsCreateEvfImageRef(IntPtr inStreamRef, out IntPtr outEvfImageRef);
@@ -55,18 +63,70 @@ namespace photoboothC
         public static extern uint EdsGetPointer(IntPtr inStreamRef, out IntPtr outPointer);
 
         [DllImport("EDSDK.dll", EntryPoint = "EdsGetLength", CallingConvention = CallingConvention.StdCall)]
-        public static extern uint EdsGetLength(IntPtr inStreamRef, out uint outLength);
+        public static extern uint EdsGetLength(IntPtr inStreamRef, out ulong outLength);
 
         [DllImport("EDSDK.dll", EntryPoint = "EdsRelease", CallingConvention = CallingConvention.StdCall)]
         public static extern uint EdsRelease(IntPtr inRef);
+
+        [DllImport("EDSDK.dll", EntryPoint = "EdsSetObjectEventHandler", CallingConvention = CallingConvention.StdCall)]
+        public static extern uint EdsSetObjectEventHandler(IntPtr inCameraRef, uint inEvent,
+            EdsObjectEventHandler inObjectEventHandler, IntPtr inContext);
+
+        [DllImport("EDSDK.dll", EntryPoint = "EdsSetCapacity", CallingConvention = CallingConvention.StdCall)]
+        public static extern uint EdsSetCapacity(IntPtr inCameraRef, EdsCapacity inCapacity);
+
+        [DllImport("EDSDK.dll", EntryPoint = "EdsGetDirectoryItemInfo", CallingConvention = CallingConvention.StdCall)]
+        public static extern uint EdsGetDirectoryItemInfo(IntPtr inDirItemRef, out EdsDirectoryItemInfo outDirItemInfo);
+
+        [DllImport("EDSDK.dll", EntryPoint = "EdsDownload", CallingConvention = CallingConvention.StdCall)]
+        public static extern uint EdsDownload(IntPtr inDirItemRef, ulong inReadSize, IntPtr outStream);
+
+        [DllImport("EDSDK.dll", EntryPoint = "EdsDownloadComplete", CallingConvention = CallingConvention.StdCall)]
+        public static extern uint EdsDownloadComplete(IntPtr inDirItemRef);
+
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+        public delegate uint EdsObjectEventHandler(uint inEvent, IntPtr inRef, IntPtr inContext);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct EdsCapacity
+        {
+            public int NumberOfFreeClusters;
+            public int BytesPerSector;
+            public int Reset;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
+        public struct EdsDirectoryItemInfo
+        {
+            public ulong Size;
+            public int IsFolder;
+            public uint GroupId;
+            public uint Option;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
+            public string FileName;
+            public uint Format;
+            public uint DateTime;
+        }
 
         // ============================================================
         // CANON CONSTANTS (Đã sửa lại chuẩn xác ID của Canon SDK)
         // ============================================================
 
         private const uint EdsCommand_TakePicture = 0x00000000;
+        private const uint EdsCommand_PressShutterButton = 0x00000004;
+        private const int EdsShutterButton_Off = 0x00000000;
+        private const int EdsShutterButton_Halfway = 0x00000001;
+        private const int EdsShutterButton_Completely = 0x00000003;
+        private const int EdsShutterButton_Completely_NonAF = 0x00010003;
         private const uint EdsPropertyID_Evf_Mode = 0x00000501;
         private const uint EdsPropertyID_Evf_OutputDevice = 0x00000500;
+        private const uint EdsPropertyID_SaveTo = 0x0000000B;
+        private const uint EdsSaveTo_Both = 3;
+        private const uint EdsObjectEvent_All = 0x00000200;
+        private const uint EdsObjectEvent_DirItemRequestTransfer = 0x00000208;
+        private const uint EdsError_TakePictureAfNg = 0x00008D01;
+        private const uint EdsError_TakePictureSpecialMovieModeNg = 0x00008D0C;
+        private static readonly byte[] CapturedImageHeader = Encoding.ASCII.GetBytes("CAPTURE:");
 
         // ============================================================
         // VARIABLES
@@ -76,11 +136,226 @@ namespace photoboothC
         private bool isSdkInitialized = false;
         private bool isSessionOpen = false;
         private bool isLiveViewRunning = false;
+        private readonly object cameraLock = new();
+        private readonly ConcurrentDictionary<Guid, WebSocketClient> clients = new();
+        private readonly CancellationTokenSource shutdown = new();
+        private HttpListener? webSocketServer;
+        private long streamedFrameCount;
+        private readonly EdsObjectEventHandler objectEventHandler;
 
         public MainWindow()
         {
+            objectEventHandler = HandleObjectEvent;
             InitializeComponent();
+            StartWebSocketServer();
             Task.Run(() => InitCameraAndLiveView());
+        }
+
+        // ============================================================
+        // WEBSOCKET SERVER
+        // ============================================================
+
+        private void StartWebSocketServer()
+        {
+            webSocketServer = new HttpListener();
+            webSocketServer.Prefixes.Add("http://localhost:8080/");
+
+            try
+            {
+                webSocketServer.Start();
+                _ = Task.Run(() => AcceptWebSocketClientsAsync(shutdown.Token));
+                SetTitle("Canon Photobooth - WebSocket ws://localhost:8080");
+            }
+            catch (Exception ex)
+            {
+                SetTitle($"WebSocket server error: {ex.Message}");
+            }
+        }
+
+        private async Task AcceptWebSocketClientsAsync(CancellationToken cancellationToken)
+        {
+            while (!cancellationToken.IsCancellationRequested && webSocketServer?.IsListening == true)
+            {
+                try
+                {
+                    HttpListenerContext context = await webSocketServer.GetContextAsync();
+                    if (!context.Request.IsWebSocketRequest)
+                    {
+                        context.Response.StatusCode = (int)HttpStatusCode.BadRequest;
+                        context.Response.Close();
+                        continue;
+                    }
+
+                    HttpListenerWebSocketContext webSocketContext =
+                        await context.AcceptWebSocketAsync(subProtocol: null);
+                    var client = new WebSocketClient(webSocketContext.WebSocket, cancellationToken);
+                    clients[client.Id] = client;
+                    _ = HandleClientAsync(client, cancellationToken);
+                }
+                catch (Exception) when (cancellationToken.IsCancellationRequested || webSocketServer?.IsListening != true)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    SetTitle($"WebSocket accept error: {ex.Message}");
+                }
+            }
+        }
+
+        private async Task HandleClientAsync(WebSocketClient client, CancellationToken cancellationToken)
+        {
+            Task sender = client.SendFramesAsync();
+            byte[] receiveBuffer = new byte[1024];
+
+            try
+            {
+                while (client.Socket.State == WebSocketState.Open && !cancellationToken.IsCancellationRequested)
+                {
+                    WebSocketReceiveResult result = await client.Socket.ReceiveAsync(receiveBuffer, cancellationToken);
+                    if (result.MessageType == WebSocketMessageType.Close)
+                        break;
+
+                    using var message = new MemoryStream();
+                    message.Write(receiveBuffer, 0, result.Count);
+                    while (!result.EndOfMessage)
+                    {
+                        result = await client.Socket.ReceiveAsync(receiveBuffer, cancellationToken);
+                        message.Write(receiveBuffer, 0, result.Count);
+                    }
+
+                    if (result.MessageType == WebSocketMessageType.Text &&
+                        System.Text.Encoding.UTF8.GetString(message.ToArray()).Trim()
+                            .Equals("CAPTURE", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _ = CapturePhotoAsync();
+                    }
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (WebSocketException) { }
+            finally
+            {
+                clients.TryRemove(client.Id, out _);
+                client.Complete();
+                try { await sender; } catch { }
+                client.Dispose();
+            }
+        }
+
+        private void BroadcastFrame(byte[] jpegBuffer)
+        {
+            foreach (WebSocketClient client in clients.Values)
+                client.TryQueueFrame(jpegBuffer);
+        }
+
+        private void BroadcastCapturedImage(byte[] jpegBuffer)
+        {
+            byte[] message = new byte[CapturedImageHeader.Length + jpegBuffer.Length];
+            Buffer.BlockCopy(CapturedImageHeader, 0, message, 0, CapturedImageHeader.Length);
+            Buffer.BlockCopy(jpegBuffer, 0, message, CapturedImageHeader.Length, jpegBuffer.Length);
+
+            foreach (WebSocketClient client in clients.Values)
+                client.QueueCapturedImage(message);
+        }
+
+        private uint HandleObjectEvent(uint inEvent, IntPtr inRef, IntPtr inContext)
+        {
+            if (inRef == IntPtr.Zero) return 0;
+
+            try
+            {
+                if (inEvent == EdsObjectEvent_DirItemRequestTransfer)
+                    DownloadCapturedImage(inRef);
+            }
+            catch (Exception ex)
+            {
+                SetTitle($"Download captured image exception: {ex.Message}");
+            }
+            finally
+            {
+                EdsRelease(inRef);
+            }
+
+            return 0;
+        }
+
+        private void DownloadCapturedImage(IntPtr directoryItemRef)
+        {
+            IntPtr streamRef = IntPtr.Zero;
+
+            lock (cameraLock)
+            {
+                uint err = EdsGetDirectoryItemInfo(directoryItemRef, out EdsDirectoryItemInfo info);
+                if (err != 0)
+                {
+                    SetTitle($"EdsGetDirectoryItemInfo Error: 0x{err:X8}");
+                    return;
+                }
+
+                err = EdsCreateMemoryStream(info.Size, out streamRef);
+                if (err != 0)
+                {
+                    SetTitle($"Create capture stream Error: 0x{err:X8}");
+                    return;
+                }
+
+                try
+                {
+                    err = EdsDownload(directoryItemRef, info.Size, streamRef);
+                    if (err != 0)
+                    {
+                        SetTitle($"EdsDownload photo Error: 0x{err:X8}");
+                        return;
+                    }
+
+                    err = EdsDownloadComplete(directoryItemRef);
+                    if (err != 0)
+                    {
+                        SetTitle($"EdsDownloadComplete Error: 0x{err:X8}");
+                        return;
+                    }
+
+                    err = EdsGetPointer(streamRef, out IntPtr dataPtr);
+                    if (err != 0 || dataPtr == IntPtr.Zero || info.Size > int.MaxValue)
+                    {
+                        SetTitle($"Get captured image buffer Error: 0x{err:X8}");
+                        return;
+                    }
+
+                    byte[] photo = new byte[(int)info.Size];
+                    Marshal.Copy(dataPtr, photo, 0, photo.Length);
+                    BroadcastCapturedImage(photo);
+                    SetTitle($"Đã gửi ảnh {info.FileName} ({photo.Length / 1024:N0} KB) tới frontend");
+                }
+                finally
+                {
+                    if (streamRef != IntPtr.Zero) EdsRelease(streamRef);
+                }
+            }
+        }
+
+        private void RenderPreview(byte[] jpegBuffer)
+        {
+            // BeginInvoke để vòng lấy frame không phải chờ UI render.
+            Dispatcher.BeginInvoke(() =>
+            {
+                try
+                {
+                    using var stream = new MemoryStream(jpegBuffer, writable: false);
+                    var bitmap = new BitmapImage();
+                    bitmap.BeginInit();
+                    bitmap.CacheOption = BitmapCacheOption.OnLoad;
+                    bitmap.StreamSource = stream;
+                    bitmap.EndInit();
+                    bitmap.Freeze();
+                    imgLiveView.Source = bitmap;
+                }
+                catch (Exception ex)
+                {
+                    SetTitle($"Render Live View Error: {ex.Message}");
+                }
+            }, DispatcherPriority.Render);
         }
 
         // ============================================================
@@ -133,22 +408,71 @@ namespace photoboothC
                 }
                 isSessionOpen = true;
 
+                err = EdsSetObjectEventHandler(cameraRef, EdsObjectEvent_All,
+                    objectEventHandler, IntPtr.Zero);
+                if (err != 0)
+                {
+                    SetTitle($"EdsSetObjectEventHandler Error: 0x{err:X8}");
+                    return;
+                }
+
+                // Vẫn lưu trên thẻ và đồng thời yêu cầu camera chuyển file về backend.
+                uint saveTo = EdsSaveTo_Both;
+                err = EdsSetPropertyData(cameraRef, EdsPropertyID_SaveTo, 0,
+                    sizeof(uint), ref saveTo);
+                if (err != 0)
+                {
+                    SetTitle($"Set SaveTo Error: 0x{err:X8}");
+                    return;
+                }
+
+                err = EdsSetCapacity(cameraRef, new EdsCapacity
+                {
+                    NumberOfFreeClusters = int.MaxValue,
+                    BytesPerSector = 0x1000,
+                    Reset = 1
+                });
+                if (err != 0)
+                {
+                    SetTitle($"EdsSetCapacity Error: 0x{err:X8}");
+                    return;
+                }
+
                 await Task.Delay(500);
 
-                // 1. Cấu hình xuất hình ảnh ra PC (kEdsEvfOutputDevice_PC = 2)
-                uint evfOutputDevice = 2;
-                EdsSetPropertyData(cameraRef, EdsPropertyID_Evf_OutputDevice, 0, sizeof(uint), ref evfOutputDevice);
+                // Một số body cũ cần Evf_Mode; body mới có thể không hỗ trợ ghi property này.
+                // Vì vậy đây chỉ là bước tương thích, không được dùng lỗi của nó để dừng Live View.
+                uint evfMode = 1;
+                uint evfModeErr = EdsSetPropertyData(cameraRef, EdsPropertyID_Evf_Mode, 0,
+                    sizeof(uint), ref evfMode);
 
                 await Task.Delay(300);
 
-                // 2. Bật chế độ Live View (kEdsEvfMode_Enable = 1)
-                uint evfMode = 1;
-                EdsSetPropertyData(cameraRef, EdsPropertyID_Evf_Mode, 0, sizeof(uint), ref evfMode);
+                // Evf_OutputDevice = PC mới là thao tác thực sự khởi động EVF stream.
+                // Giữ nguyên output hiện có (ví dụ màn hình camera) và bổ sung output PC.
+                err = EdsGetPropertyData(cameraRef, EdsPropertyID_Evf_OutputDevice, 0,
+                    sizeof(uint), out uint evfOutputDevice);
+                if (err != 0)
+                {
+                    SetTitle($"Get Evf_OutputDevice Error: 0x{err:X8}");
+                    return;
+                }
+
+                evfOutputDevice |= 2; // kEdsEvfOutputDevice_PC
+                err = EdsSetPropertyData(cameraRef, EdsPropertyID_Evf_OutputDevice, 0,
+                    sizeof(uint), ref evfOutputDevice);
+                if (err != 0)
+                {
+                    SetTitle($"Set Evf_OutputDevice Error: 0x{err:X8}");
+                    return;
+                }
 
                 await Task.Delay(800);
 
                 isLiveViewRunning = true;
-                SetTitle("Canon Photobooth - Live View Active 🟢");
+                SetTitle(evfModeErr == 0
+                    ? "Canon Photobooth - Đang chờ frame Live View..."
+                    : $"Đang chờ Live View (Evf_Mode optional: 0x{evfModeErr:X8})...");
 
                 StartStreaming();
             }
@@ -166,6 +490,7 @@ namespace photoboothC
         {
             Task.Run(async () =>
             {
+                int consecutiveErrors = 0;
                 while (isLiveViewRunning && cameraRef != IntPtr.Zero)
                 {
                     IntPtr streamRef = IntPtr.Zero;
@@ -173,50 +498,49 @@ namespace photoboothC
 
                     try
                     {
-                        // Khởi tạo Stream dung lượng 3MB cho mỗi frame riêng biệt
-                        if (EdsCreateMemoryStream(3 * 1024 * 1024, out streamRef) == 0)
+                        lock (cameraLock)
                         {
-                            if (EdsCreateEvfImageRef(streamRef, out evfImageRef) == 0)
+                            // Khởi tạo Stream dung lượng 3MB cho mỗi frame riêng biệt
+                            uint streamErr = EdsCreateMemoryStream(3 * 1024 * 1024, out streamRef);
+                            if (streamErr == 0)
                             {
-                                uint errDownload = EdsDownloadEvfImage(cameraRef, evfImageRef);
-                                if (errDownload == 0)
+                                uint imageErr = EdsCreateEvfImageRef(streamRef, out evfImageRef);
+                                if (imageErr == 0)
                                 {
-                                    IntPtr dataPtr = IntPtr.Zero;
-                                    uint length = 0;
-
-                                    EdsGetPointer(streamRef, out dataPtr);
-                                    EdsGetLength(streamRef, out length);
-
-                                    if (length > 0 && dataPtr != IntPtr.Zero)
+                                    uint errDownload = EdsDownloadEvfImage(cameraRef, evfImageRef);
+                                    if (errDownload == 0)
                                     {
-                                        byte[] buffer = new byte[length];
-                                        Marshal.Copy(dataPtr, buffer, 0, (int)length);
-
-                                        // Đẩy lên luồng WPF UI để render
-                                        Dispatcher.Invoke(() =>
+                                        EdsGetPointer(streamRef, out IntPtr dataPtr);
+                                        EdsGetLength(streamRef, out ulong length);
+                                        if (length > 0 && length <= int.MaxValue && dataPtr != IntPtr.Zero)
                                         {
-                                            try
-                                            {
-                                                using (MemoryStream ms = new MemoryStream(buffer))
-                                                {
-                                                    BitmapImage bitmap = new BitmapImage();
-                                                    bitmap.BeginInit();
-                                                    bitmap.CacheOption = BitmapCacheOption.OnLoad;
-                                                    bitmap.StreamSource = ms;
-                                                    bitmap.EndInit();
-                                                    bitmap.Freeze();
-
-                                                    imgLiveView.Source = bitmap;
-                                                }
-                                            }
-                                            catch { }
-                                        }, DispatcherPriority.Render);
+                                            byte[] buffer = new byte[(int)length];
+                                            Marshal.Copy(dataPtr, buffer, 0, (int)length);
+                                            RenderPreview(buffer);
+                                            BroadcastFrame(buffer);
+                                            consecutiveErrors = 0;
+                                            long frameNumber = Interlocked.Increment(ref streamedFrameCount);
+                                            if (frameNumber == 1)
+                                                SetTitle("Canon Photobooth - Live View streaming 🟢");
+                                        }
+                                    }
+                                    else if (++consecutiveErrors % 90 == 0)
+                                    {
+                                        SetTitle($"EdsDownloadEvfImage Error: 0x{errDownload:X8}");
                                     }
                                 }
+                                else if (++consecutiveErrors % 90 == 0)
+                                    SetTitle($"EdsCreateEvfImageRef Error: 0x{imageErr:X8}");
                             }
+                            else if (++consecutiveErrors % 90 == 0)
+                                SetTitle($"EdsCreateMemoryStream Error: 0x{streamErr:X8}");
                         }
                     }
-                    catch { }
+                    catch (Exception ex)
+                    {
+                        if (++consecutiveErrors % 90 == 0)
+                            SetTitle($"Live View Exception: {ex.Message}");
+                    }
                     finally
                     {
                         // Giải phóng con trỏ bộ nhớ ngay sau mỗi vòng lặp frame để tránh tràn RAM và crash app
@@ -247,29 +571,83 @@ namespace photoboothC
                 return;
             }
 
-            Task.Run(() =>
+            _ = CapturePhotoAsync(showResult: true);
+        }
+
+        private Task CapturePhotoAsync(bool showResult = false)
+        {
+            return Task.Run(() =>
             {
                 try
                 {
-                    uint err = EdsSendCommand(cameraRef, EdsCommand_TakePicture, 0);
-                    Dispatcher.Invoke(() =>
+                    uint err = 1;
+                    lock (cameraLock)
                     {
-                        if (err == 0)
+                        if (cameraRef != IntPtr.Zero && isSessionOpen)
                         {
-                            MessageBox.Show("Chụp ảnh thành công!", "Photobooth");
+                            // EOS M50 ổn định hơn khi mô phỏng đúng chuỗi nút chụp vật lý.
+                            uint halfwayErr = EdsSendCommand(cameraRef,
+                                EdsCommand_PressShutterButton, EdsShutterButton_Halfway);
+                            if (halfwayErr == 0)
+                            {
+                                Thread.Sleep(250);
+                                err = EdsSendCommand(cameraRef,
+                                    EdsCommand_PressShutterButton, EdsShutterButton_Completely);
+                            }
+                            else
+                            {
+                                err = halfwayErr;
+                            }
+
+                            // Luôn nhả cò để camera không bị kẹt trạng thái busy.
+                            Thread.Sleep(100);
+                            uint releaseErr = EdsSendCommand(cameraRef,
+                                EdsCommand_PressShutterButton, EdsShutterButton_Off);
+
+                            // Nếu AF không khóa được, thử một lần Non-AF cho kiosk pre-focus/MF.
+                            if (err == EdsError_TakePictureAfNg)
+                            {
+                                err = EdsSendCommand(cameraRef,
+                                    EdsCommand_PressShutterButton,
+                                    EdsShutterButton_Completely_NonAF);
+                                Thread.Sleep(100);
+                                EdsSendCommand(cameraRef, EdsCommand_PressShutterButton,
+                                    EdsShutterButton_Off);
+                            }
+
+                            if (err == 0 && releaseErr != 0)
+                            {
+                                SetTitle($"Đã chụp nhưng lệnh nhả cò báo: 0x{releaseErr:X8}");
+                            }
                         }
-                        else
+                    }
+
+                    if (err == EdsError_TakePictureSpecialMovieModeNg)
+                    {
+                        SetTitle("Không thể chụp: camera đang ở chế độ Movie (0x00008D0C). " +
+                            "Hãy chuyển núm chế độ sang P/Tv/Av/M.");
+                    }
+                    else if (err != 0)
+                    {
+                        SetTitle($"Chụp thất bại: 0x{err:X8}");
+                    }
+                    else
+                    {
+                        SetTitle("Đã gửi lệnh chụp, đang chờ ảnh từ camera...");
+                    }
+
+                    if (showResult)
+                    {
+                        Dispatcher.Invoke(() =>
                         {
-                            MessageBox.Show($"Chụp thất bại: 0x{err:X8}", "Photobooth");
-                        }
-                    });
+                            MessageBox.Show(err == 0 ? "Chụp ảnh thành công!" : $"Chụp thất bại: 0x{err:X8}", "Photobooth");
+                        });
+                    }
                 }
                 catch (Exception ex)
                 {
-                    Dispatcher.Invoke(() =>
-                    {
-                        MessageBox.Show($"Capture Exception:\n{ex.Message}", "Photobooth");
-                    });
+                    if (showResult) Dispatcher.Invoke(() =>
+                        MessageBox.Show($"Capture Exception:\n{ex.Message}", "Photobooth"));
                 }
             });
         }
@@ -297,6 +675,11 @@ namespace photoboothC
         protected override void OnClosed(EventArgs e)
         {
             isLiveViewRunning = false;
+            shutdown.Cancel();
+            try { webSocketServer?.Stop(); } catch { }
+            foreach (WebSocketClient client in clients.Values)
+                client.Dispose();
+            clients.Clear();
             Thread.Sleep(50);
 
             if (cameraRef != IntPtr.Zero && isSessionOpen)
@@ -324,6 +707,70 @@ namespace photoboothC
             }
 
             base.OnClosed(e);
+        }
+
+        private sealed class WebSocketClient : IDisposable
+        {
+            private readonly CancellationToken cancellationToken;
+            private readonly Channel<byte[]> frames = Channel.CreateBounded<byte[]>(
+                new BoundedChannelOptions(1)
+                {
+                    FullMode = BoundedChannelFullMode.DropOldest,
+                    SingleReader = true,
+                    SingleWriter = false
+                });
+            private readonly Channel<byte[]> capturedImages = Channel.CreateUnbounded<byte[]>(
+                new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
+            private readonly Channel<bool> sendSignal = Channel.CreateBounded<bool>(1);
+
+            public Guid Id { get; } = Guid.NewGuid();
+            public WebSocket Socket { get; }
+
+            public WebSocketClient(WebSocket socket, CancellationToken cancellationToken)
+            {
+                Socket = socket;
+                this.cancellationToken = cancellationToken;
+            }
+
+            public void TryQueueFrame(byte[] frame)
+            {
+                frames.Writer.TryWrite(frame);
+                sendSignal.Writer.TryWrite(true);
+            }
+
+            public void QueueCapturedImage(byte[] image)
+            {
+                capturedImages.Writer.TryWrite(image);
+                sendSignal.Writer.TryWrite(true);
+            }
+
+            public void Complete()
+            {
+                frames.Writer.TryComplete();
+                capturedImages.Writer.TryComplete();
+                sendSignal.Writer.TryComplete();
+            }
+
+            public async Task SendFramesAsync()
+            {
+                await foreach (bool _ in sendSignal.Reader.ReadAllAsync(cancellationToken))
+                {
+                    if (Socket.State != WebSocketState.Open) break;
+
+                    // Ảnh chụp không được drop; luôn ưu tiên gửi trước frame preview.
+                    while (capturedImages.Reader.TryRead(out byte[]? photo))
+                        await Socket.SendAsync(photo, WebSocketMessageType.Binary, true, cancellationToken);
+
+                    if (frames.Reader.TryRead(out byte[]? frame))
+                        await Socket.SendAsync(frame, WebSocketMessageType.Binary, true, cancellationToken);
+                }
+            }
+
+            public void Dispose()
+            {
+                Complete();
+                Socket.Dispose();
+            }
         }
     }
 }
