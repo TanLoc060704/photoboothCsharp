@@ -147,6 +147,8 @@ namespace photoboothC
         private readonly CancellationTokenSource shutdown = new();
         private HttpListener? webSocketServer;
         private long streamedFrameCount;
+        private int isCapturePending;
+        private long captureRequestedAt;
         private readonly EdsObjectEventHandler objectEventHandler;
 
         public MainWindow()
@@ -289,6 +291,8 @@ namespace photoboothC
         private void DownloadCapturedImage(IntPtr directoryItemRef)
         {
             IntPtr streamRef = IntPtr.Zero;
+            long downloadStartedAt = Environment.TickCount64;
+            long requestedAt = Interlocked.Read(ref captureRequestedAt);
 
             lock (cameraLock)
             {
@@ -341,11 +345,19 @@ namespace photoboothC
                     byte[] photo = new byte[(int)info.Size];
                     Marshal.Copy(dataPtr, photo, 0, photo.Length);
                     BroadcastCapturedImage(photo);
-                    SetTitle($"Đã gửi ảnh {info.FileName} ({photo.Length / 1024:N0} KB) tới frontend");
+
+                    long completedAt = Environment.TickCount64;
+                    long cameraWaitMs = requestedAt > 0
+                        ? Math.Max(0, downloadStartedAt - requestedAt)
+                        : 0;
+                    long downloadMs = completedAt - downloadStartedAt;
+                    SetTitle($"Đã xếp hàng gửi {info.FileName} ({photo.Length / 1024:N0} KB) | " +
+                        $"Camera: {cameraWaitMs} ms | USB + copy: {downloadMs} ms");
                 }
                 finally
                 {
                     if (streamRef != IntPtr.Zero) EdsRelease(streamRef);
+                    Interlocked.Exchange(ref isCapturePending, 0);
                 }
             }
         }
@@ -506,6 +518,7 @@ namespace photoboothC
             Task.Run(async () =>
             {
                 int consecutiveErrors = 0;
+                long lastLocalPreviewAt = 0;
                 while (isLiveViewRunning && cameraRef != IntPtr.Zero)
                 {
                     IntPtr streamRef = IntPtr.Zero;
@@ -521,40 +534,56 @@ namespace photoboothC
                             if (eventErr != 0 && ++consecutiveErrors % 90 == 0)
                                 SetTitle($"EdsGetEvent Error: 0x{eventErr:X8}");
 
-                            // Khởi tạo Stream dung lượng 3MB cho mỗi frame riêng biệt
-                            uint streamErr = EdsCreateMemoryStream(3 * 1024 * 1024, out streamRef);
-                            if (streamErr == 0)
+                            long requestedAt = Interlocked.Read(ref captureRequestedAt);
+                            if (Volatile.Read(ref isCapturePending) == 1 &&
+                                requestedAt > 0 && Environment.TickCount64 - requestedAt > 30000)
                             {
-                                uint imageErr = EdsCreateEvfImageRef(streamRef, out evfImageRef);
-                                if (imageErr == 0)
+                                Interlocked.Exchange(ref isCapturePending, 0);
+                                SetTitle("Quá 30 giây chưa nhận được ảnh chụp; đã tiếp tục Live View");
+                            }
+
+                            // Tạm dừng EVF khi camera đang tạo/tải ảnh chụp để nhường băng thông USB.
+                            if (Volatile.Read(ref isCapturePending) == 0)
+                            {
+                                // Khởi tạo Stream dung lượng 3MB cho mỗi frame riêng biệt
+                                uint streamErr = EdsCreateMemoryStream(3 * 1024 * 1024, out streamRef);
+                                if (streamErr == 0)
                                 {
-                                    uint errDownload = EdsDownloadEvfImage(cameraRef, evfImageRef);
-                                    if (errDownload == 0)
+                                    uint imageErr = EdsCreateEvfImageRef(streamRef, out evfImageRef);
+                                    if (imageErr == 0)
                                     {
-                                        EdsGetPointer(streamRef, out IntPtr dataPtr);
-                                        EdsGetLength(streamRef, out ulong length);
-                                        if (length > 0 && length <= int.MaxValue && dataPtr != IntPtr.Zero)
+                                        uint errDownload = EdsDownloadEvfImage(cameraRef, evfImageRef);
+                                        if (errDownload == 0)
                                         {
-                                            byte[] buffer = new byte[(int)length];
-                                            Marshal.Copy(dataPtr, buffer, 0, (int)length);
-                                            RenderPreview(buffer);
-                                            BroadcastFrame(buffer);
-                                            consecutiveErrors = 0;
-                                            long frameNumber = Interlocked.Increment(ref streamedFrameCount);
-                                            if (frameNumber == 1)
-                                                SetTitle("Canon Photobooth - Live View streaming 🟢");
+                                            EdsGetPointer(streamRef, out IntPtr dataPtr);
+                                            EdsGetLength(streamRef, out ulong length);
+                                            if (length > 0 && length <= int.MaxValue && dataPtr != IntPtr.Zero)
+                                            {
+                                                byte[] buffer = new byte[(int)length];
+                                                Marshal.Copy(dataPtr, buffer, 0, (int)length);
+
+                                                long now = Environment.TickCount64;
+                                                if (now - lastLocalPreviewAt >= 200)
+                                                {
+                                                    RenderPreview(buffer);
+                                                    lastLocalPreviewAt = now;
+                                                }
+                                                BroadcastFrame(buffer);
+                                                consecutiveErrors = 0;
+                                                long frameNumber = Interlocked.Increment(ref streamedFrameCount);
+                                                if (frameNumber == 1)
+                                                    SetTitle("Canon Photobooth - Live View streaming");
+                                            }
                                         }
+                                        else if (++consecutiveErrors % 90 == 0)
+                                            SetTitle($"EdsDownloadEvfImage Error: 0x{errDownload:X8}");
                                     }
                                     else if (++consecutiveErrors % 90 == 0)
-                                    {
-                                        SetTitle($"EdsDownloadEvfImage Error: 0x{errDownload:X8}");
-                                    }
+                                        SetTitle($"EdsCreateEvfImageRef Error: 0x{imageErr:X8}");
                                 }
                                 else if (++consecutiveErrors % 90 == 0)
-                                    SetTitle($"EdsCreateEvfImageRef Error: 0x{imageErr:X8}");
+                                    SetTitle($"EdsCreateMemoryStream Error: 0x{streamErr:X8}");
                             }
-                            else if (++consecutiveErrors % 90 == 0)
-                                SetTitle($"EdsCreateMemoryStream Error: 0x{streamErr:X8}");
                         }
                     }
                     catch (Exception ex)
@@ -575,7 +604,8 @@ namespace photoboothC
                         }
                     }
 
-                    await Task.Delay(33); // Giữ nhịp ~30 FPS ổn định
+                    // Khi chụp, poll object event nhanh để bắt đầu tải file ngay khi Canon báo sẵn sàng.
+                    await Task.Delay(Volatile.Read(ref isCapturePending) == 1 ? 10 : 50);
                 }
             });
         }
@@ -601,6 +631,8 @@ namespace photoboothC
             {
                 try
                 {
+                    Interlocked.Exchange(ref captureRequestedAt, Environment.TickCount64);
+                    Interlocked.Exchange(ref isCapturePending, 1);
                     uint err = 1;
                     lock (cameraLock)
                     {
@@ -650,6 +682,7 @@ namespace photoboothC
                     }
                     else if (err != 0)
                     {
+                        Interlocked.Exchange(ref isCapturePending, 0);
                         SetTitle($"Chụp thất bại: 0x{err:X8}");
                     }
                     else
@@ -667,6 +700,7 @@ namespace photoboothC
                 }
                 catch (Exception ex)
                 {
+                    Interlocked.Exchange(ref isCapturePending, 0);
                     if (showResult) Dispatcher.Invoke(() =>
                         MessageBox.Show($"Capture Exception:\n{ex.Message}", "Photobooth"));
                 }
