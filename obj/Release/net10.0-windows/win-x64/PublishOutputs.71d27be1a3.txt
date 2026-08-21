@@ -1,7 +1,0 @@
-D:\photobook\photoboothC-build-check\publish\photoboothC.exe
-D:\photobook\photoboothC-build-check\publish\EDSDK.dll
-D:\photobook\photoboothC-build-check\publish\EdsImage.dll
-D:\photobook\photoboothC-build-check\publish\photoboothC.dll
-D:\photobook\photoboothC-build-check\publish\photoboothC.deps.json
-D:\photobook\photoboothC-build-check\publish\photoboothC.runtimeconfig.json
-D:\photobook\photoboothC-build-check\publish\photoboothC.pdb
