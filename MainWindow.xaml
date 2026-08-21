@@ -5,12 +5,20 @@
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="*"/>
+            <RowDefinition Height="44"/>
             <RowDefinition Height="80"/>
         </Grid.RowDefinitions>
 
         <!-- Thêm x:Name="imgLiveView" ở đây -->
         <Image x:Name="imgLiveView" Grid.Row="0" Margin="10"/>
 
-        <Button x:Name="btnCapture" Grid.Row="1" Content="CHỤP ẢNH" Click="BtnCapture_Click" FontSize="16" FontWeight="Bold"/>
+        <TextBlock x:Name="txtUploadStatus"
+                   Grid.Row="1"
+                   Margin="10,0"
+                   VerticalAlignment="Center"
+                   Text="Bấm CHỤP ẢNH để test upload API"
+                   TextWrapping="Wrap"/>
+
+        <Button x:Name="btnCapture" Grid.Row="2" Content="CHỤP ẢNH" Click="BtnCapture_Click" FontSize="16" FontWeight="Bold"/>
     </Grid>
 </Window>

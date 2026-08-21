@@ -1,0 +1,22 @@
+## .NET / WPF build output
+bin/
+obj/
+artifacts/
+.build-check/
+
+## Visual Studio / Rider local files
+.vs/
+.idea/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+## Build logs and temporary files
+*.log
+*.tmp
+*.cache
+
+## OS files
+Thumbs.db
+Desktop.ini

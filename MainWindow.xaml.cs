@@ -2,9 +2,14 @@
 using System.IO;
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Net.WebSockets;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
@@ -133,6 +138,10 @@ namespace photoboothC
         private const uint EdsError_TakePictureAfNg = 0x00008D01;
         private const uint EdsError_TakePictureSpecialMovieModeNg = 0x00008D0C;
         private static readonly byte[] CapturedImageHeader = Encoding.ASCII.GetBytes("CAPTURE:");
+        private const string PhotoUrlMessagePrefix = "PHOTO_URL:";
+        private static readonly Uri ApiBaseUri = new("http://42.113.200.3:8080/");
+        private const string ApiUsername = "admin_tong";
+        private const string ApiPassword = "1234";
 
         // ============================================================
         // VARIABLES
@@ -150,6 +159,9 @@ namespace photoboothC
         private int isCapturePending;
         private long captureRequestedAt;
         private readonly EdsObjectEventHandler objectEventHandler;
+        private readonly HttpClient apiClient = new() { BaseAddress = ApiBaseUri };
+        private readonly SemaphoreSlim loginLock = new(1, 1);
+        private string? apiToken;
 
         public MainWindow()
         {
@@ -267,6 +279,15 @@ namespace photoboothC
                 client.QueueCapturedImage(message);
         }
 
+        private void BroadcastPhotoUrl(PhotoUploadResponse photo)
+        {
+            string json = JsonSerializer.Serialize(photo);
+            byte[] message = Encoding.UTF8.GetBytes(PhotoUrlMessagePrefix + json);
+
+            foreach (WebSocketClient client in clients.Values)
+                client.QueueTextMessage(message);
+        }
+
         private uint HandleObjectEvent(uint inEvent, IntPtr inRef, IntPtr inContext)
         {
             if (inRef == IntPtr.Zero) return 0;
@@ -344,7 +365,7 @@ namespace photoboothC
 
                     byte[] photo = new byte[(int)info.Size];
                     Marshal.Copy(dataPtr, photo, 0, photo.Length);
-                    BroadcastCapturedImage(photo);
+                    _ = UploadAndBroadcastPhotoAsync(photo, info.FileName, requestedAt, downloadStartedAt);
 
                     long completedAt = Environment.TickCount64;
                     long cameraWaitMs = requestedAt > 0
@@ -359,6 +380,130 @@ namespace photoboothC
                     if (streamRef != IntPtr.Zero) EdsRelease(streamRef);
                     Interlocked.Exchange(ref isCapturePending, 0);
                 }
+            }
+        }
+
+        private async Task UploadAndBroadcastPhotoAsync(
+            byte[] photo,
+            string fileName,
+            long requestedAt,
+            long downloadStartedAt)
+        {
+            try
+            {
+                PhotoUploadResponse uploadedPhoto = await UploadPhotoAsync(photo, fileName, shutdown.Token);
+                BroadcastPhotoUrl(uploadedPhoto);
+                SetUploadStatus($"Upload OK: {uploadedPhoto.Url}");
+
+                long completedAt = Environment.TickCount64;
+                long cameraWaitMs = requestedAt > 0
+                    ? Math.Max(0, downloadStartedAt - requestedAt)
+                    : 0;
+                long totalMs = requestedAt > 0
+                    ? completedAt - requestedAt
+                    : completedAt - downloadStartedAt;
+                SetTitle($"Đã upload {uploadedPhoto.FileName} | Camera: {cameraWaitMs} ms | Tổng: {totalMs} ms");
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                SetUploadStatus($"Upload lỗi: {ex.Message}");
+                SetTitle($"Upload photo API error: {ex.Message}");
+            }
+        }
+
+        private async Task<PhotoUploadResponse> UploadPhotoAsync(
+            byte[] photo,
+            string fileName,
+            CancellationToken cancellationToken)
+        {
+            string token = await EnsureApiTokenAsync(cancellationToken);
+            using HttpResponseMessage response = await SendPhotoUploadRequestAsync(
+                photo,
+                fileName,
+                token,
+                cancellationToken);
+            if (response.StatusCode == HttpStatusCode.Unauthorized)
+            {
+                await ClearApiTokenAsync();
+                token = await EnsureApiTokenAsync(cancellationToken);
+                using HttpResponseMessage retryResponse = await SendPhotoUploadRequestAsync(
+                    photo,
+                    fileName,
+                    token,
+                    cancellationToken);
+                retryResponse.EnsureSuccessStatusCode();
+
+                PhotoUploadResponse? retryUploadedPhoto =
+                    await retryResponse.Content.ReadFromJsonAsync<PhotoUploadResponse>(cancellationToken);
+                return retryUploadedPhoto ?? throw new InvalidOperationException("Photo API returned empty response.");
+            }
+
+            response.EnsureSuccessStatusCode();
+            PhotoUploadResponse? uploadedPhoto =
+                await response.Content.ReadFromJsonAsync<PhotoUploadResponse>(cancellationToken);
+
+            return uploadedPhoto ?? throw new InvalidOperationException("Photo API returned empty response.");
+        }
+
+        private async Task<HttpResponseMessage> SendPhotoUploadRequestAsync(
+            byte[] photo,
+            string fileName,
+            string token,
+            CancellationToken cancellationToken)
+        {
+            using var form = new MultipartFormDataContent();
+            using var imageContent = new ByteArrayContent(photo);
+            imageContent.Headers.ContentType = new MediaTypeHeaderValue("image/jpeg");
+            form.Add(imageContent, "file", fileName);
+
+            using var request = new HttpRequestMessage(HttpMethod.Post, "api/v1/photos");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            request.Content = form;
+
+            return await apiClient.SendAsync(request, cancellationToken);
+        }
+
+        private async Task<string> EnsureApiTokenAsync(CancellationToken cancellationToken)
+        {
+            if (!string.IsNullOrWhiteSpace(apiToken))
+                return apiToken;
+
+            await loginLock.WaitAsync(cancellationToken);
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(apiToken))
+                    return apiToken;
+
+                using HttpResponseMessage response = await apiClient.PostAsJsonAsync(
+                    "api/v1/auth/login",
+                    new LoginRequest(ApiUsername, ApiPassword),
+                    cancellationToken);
+                response.EnsureSuccessStatusCode();
+
+                LoginResponse? login =
+                    await response.Content.ReadFromJsonAsync<LoginResponse>(cancellationToken);
+                apiToken = login?.Token;
+
+                return !string.IsNullOrWhiteSpace(apiToken)
+                    ? apiToken
+                    : throw new InvalidOperationException("Login API did not return token.");
+            }
+            finally
+            {
+                loginLock.Release();
+            }
+        }
+
+        private async Task ClearApiTokenAsync()
+        {
+            await loginLock.WaitAsync();
+            try
+            {
+                apiToken = null;
+            }
+            finally
+            {
+                loginLock.Release();
             }
         }
 
@@ -622,6 +767,7 @@ namespace photoboothC
                 return;
             }
 
+            SetUploadStatus("Đang chụp ảnh và chờ upload API...");
             _ = CapturePhotoAsync(showResult: true);
         }
 
@@ -694,7 +840,11 @@ namespace photoboothC
                     {
                         Dispatcher.Invoke(() =>
                         {
-                            MessageBox.Show(err == 0 ? "Chụp ảnh thành công!" : $"Chụp thất bại: 0x{err:X8}", "Photobooth");
+                            MessageBox.Show(
+                                err == 0
+                                    ? "Đã gửi lệnh chụp. Chờ dòng trạng thái upload API trên màn hình."
+                                    : $"Chụp thất bại: 0x{err:X8}",
+                                "Photobooth");
                         });
                     }
                 }
@@ -723,6 +873,18 @@ namespace photoboothC
             catch { }
         }
 
+        private void SetUploadStatus(string text)
+        {
+            try
+            {
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    txtUploadStatus.Text = text;
+                }));
+            }
+            catch { }
+        }
+
         // ============================================================
         // WINDOW CLOSED
         // ============================================================
@@ -735,6 +897,8 @@ namespace photoboothC
             foreach (WebSocketClient client in clients.Values)
                 client.Dispose();
             clients.Clear();
+            apiClient.Dispose();
+            loginLock.Dispose();
             Thread.Sleep(50);
 
             if (cameraRef != IntPtr.Zero && isSessionOpen)
@@ -776,6 +940,8 @@ namespace photoboothC
                 });
             private readonly Channel<byte[]> capturedImages = Channel.CreateUnbounded<byte[]>(
                 new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
+            private readonly Channel<byte[]> textMessages = Channel.CreateUnbounded<byte[]>(
+                new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
             private readonly Channel<bool> sendSignal = Channel.CreateBounded<bool>(1);
 
             public Guid Id { get; } = Guid.NewGuid();
@@ -799,10 +965,17 @@ namespace photoboothC
                 sendSignal.Writer.TryWrite(true);
             }
 
+            public void QueueTextMessage(byte[] message)
+            {
+                textMessages.Writer.TryWrite(message);
+                sendSignal.Writer.TryWrite(true);
+            }
+
             public void Complete()
             {
                 frames.Writer.TryComplete();
                 capturedImages.Writer.TryComplete();
+                textMessages.Writer.TryComplete();
                 sendSignal.Writer.TryComplete();
             }
 
@@ -816,6 +989,9 @@ namespace photoboothC
                     while (capturedImages.Reader.TryRead(out byte[]? photo))
                         await Socket.SendAsync(photo, WebSocketMessageType.Binary, true, cancellationToken);
 
+                    while (textMessages.Reader.TryRead(out byte[]? textMessage))
+                        await Socket.SendAsync(textMessage, WebSocketMessageType.Text, true, cancellationToken);
+
                     if (frames.Reader.TryRead(out byte[]? frame))
                         await Socket.SendAsync(frame, WebSocketMessageType.Binary, true, cancellationToken);
                 }
@@ -827,5 +1003,16 @@ namespace photoboothC
                 Socket.Dispose();
             }
         }
+
+        private sealed record LoginRequest(
+            [property: JsonPropertyName("username")] string Username,
+            [property: JsonPropertyName("password")] string Password);
+
+        private sealed record LoginResponse(
+            [property: JsonPropertyName("token")] string Token);
+
+        private sealed record PhotoUploadResponse(
+            [property: JsonPropertyName("fileName")] string FileName,
+            [property: JsonPropertyName("url")] string Url);
     }
 }
