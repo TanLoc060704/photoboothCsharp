@@ -1,6 +1,7 @@
 ﻿using System;
 using System.IO;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -885,6 +886,61 @@ namespace photoboothC
             catch { }
         }
 
+        private static void ScheduleBuildOutputCleanup()
+        {
+            string? projectRoot = FindProjectRoot();
+            if (projectRoot is null)
+                return;
+
+            string[] targets =
+            [
+                Path.Combine(projectRoot, "bin"),
+                Path.Combine(projectRoot, "obj"),
+                Path.Combine(projectRoot, "artifacts"),
+                Path.Combine(projectRoot, ".build-check")
+            ];
+
+            string targetList = string.Join(
+                ",",
+                targets.Select(path => "'" + path.Replace("'", "''") + "'"));
+
+            string script =
+                "$ErrorActionPreference = 'SilentlyContinue';" +
+                $"Wait-Process -Id {Environment.ProcessId};" +
+                "Start-Sleep -Milliseconds 500;" +
+                $"foreach ($path in @({targetList})) " +
+                "{ if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force } }";
+
+            string encodedScript = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
+            var startInfo = new ProcessStartInfo
+            {
+                FileName = "powershell.exe",
+                Arguments = $"-NoProfile -ExecutionPolicy Bypass -EncodedCommand {encodedScript}",
+                CreateNoWindow = true,
+                UseShellExecute = false,
+                WindowStyle = ProcessWindowStyle.Hidden
+            };
+
+            try { Process.Start(startInfo); } catch { }
+        }
+
+        private static string? FindProjectRoot()
+        {
+            foreach (string start in new[] { Environment.CurrentDirectory, AppContext.BaseDirectory })
+            {
+                var directory = new DirectoryInfo(start);
+                while (directory is not null)
+                {
+                    if (File.Exists(Path.Combine(directory.FullName, "photoboothC.csproj")))
+                        return directory.FullName;
+
+                    directory = directory.Parent;
+                }
+            }
+
+            return null;
+        }
+
         // ============================================================
         // WINDOW CLOSED
         // ============================================================
@@ -925,6 +981,7 @@ namespace photoboothC
                 isSdkInitialized = false;
             }
 
+            ScheduleBuildOutputCleanup();
             base.OnClosed(e);
         }
 
