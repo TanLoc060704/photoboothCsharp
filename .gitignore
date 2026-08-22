@@ -17,6 +17,9 @@ artifacts/
 *.tmp
 *.cache
 
+## Local secrets
+.env
+
 ## OS files
 Thumbs.db
 Desktop.ini

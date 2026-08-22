@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using System.IO;
 using System.Windows;
 
 namespace photoboothC;
@@ -12,6 +13,7 @@ public static class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        DotEnv.Load(Path.Combine(AppContext.BaseDirectory, ".env"));
         var builder = WebApplication.CreateBuilder(args);
 
         builder.Services.AddControllers();
