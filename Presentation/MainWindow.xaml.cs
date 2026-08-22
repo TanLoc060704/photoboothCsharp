@@ -1,0 +1,131 @@
+﻿using System;
+using System.IO;
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Net.WebSockets;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Threading;
+using System.Threading.Channels;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+
+namespace photoboothC
+{
+    public partial class MainWindow : Window
+    {
+        // ============================================================
+        // VARIABLES
+        // ============================================================
+
+        private IntPtr cameraRef = IntPtr.Zero;
+        private bool isSdkInitialized = false;
+        private bool isSessionOpen = false;
+        private bool isLiveViewRunning = false;
+        private int isStreamingLoopRunning;
+        private int isCameraInitializing;
+        private int isCameraResetting;
+        private readonly object cameraLock = new();
+        private readonly ConcurrentDictionary<Guid, WebSocketClient> clients = new();
+        private readonly CancellationTokenSource shutdown = new();
+        private HttpListener? webSocketServer;
+        private long streamedFrameCount;
+        private int isCapturePending;
+        private int isUploadPending;
+        private long captureRequestedAt;
+        private readonly EdsObjectEventHandler objectEventHandler;
+        private readonly HttpClient apiClient = new() { BaseAddress = ApiBaseUri };
+        private readonly Dispatcher cameraDispatcher;
+        private readonly Thread cameraThread;
+        private readonly object logLock = new();
+        private readonly string logFilePath = Path.Combine(
+            AppContext.BaseDirectory,
+            "logs",
+            $"photobooth-{DateTime.Now:yyyyMMdd}.log");
+
+        public MainWindow()
+        {
+            objectEventHandler = HandleObjectEvent;
+            using var cameraDispatcherReady = new ManualResetEventSlim(false);
+            Dispatcher? createdCameraDispatcher = null;
+            cameraThread = new Thread(() =>
+            {
+                createdCameraDispatcher = Dispatcher.CurrentDispatcher;
+                cameraDispatcherReady.Set();
+                Dispatcher.Run();
+            })
+            {
+                IsBackground = true,
+                Name = "Canon EDSDK"
+            };
+            cameraThread.SetApartmentState(ApartmentState.STA);
+            cameraThread.Start();
+            cameraDispatcherReady.Wait();
+            cameraDispatcher = createdCameraDispatcher!;
+
+            InitializeComponent();
+            apiClient.Timeout = TimeSpan.FromSeconds(20);
+            Log($"App started. BaseDir={AppContext.BaseDirectory}");
+            StartWebSocketServer();
+            _ = RunOnCameraThreadAsync(InitCameraAndLiveView);
+        }
+
+        // ============================================================
+        // WINDOW CLOSED
+        // ============================================================
+
+        protected override void OnClosed(EventArgs e)
+        {
+            isLiveViewRunning = false;
+            shutdown.Cancel();
+            try { webSocketServer?.Stop(); } catch { }
+            foreach (WebSocketClient client in clients.Values)
+                client.Dispose();
+            clients.Clear();
+            apiClient.Dispose();
+            try
+            {
+                cameraDispatcher.Invoke(() =>
+                {
+                    if (cameraRef != IntPtr.Zero && isSessionOpen)
+                    {
+                        try
+                        {
+                            uint evfMode = 0;
+                            EdsSetPropertyData(cameraRef, EdsPropertyID_Evf_Mode, 0, sizeof(uint), ref evfMode);
+                            EdsCloseSession(cameraRef);
+                        }
+                        catch { }
+                        isSessionOpen = false;
+                    }
+
+                    if (cameraRef != IntPtr.Zero)
+                    {
+                        try { EdsRelease(cameraRef); } catch { }
+                        cameraRef = IntPtr.Zero;
+                    }
+
+                    if (isSdkInitialized)
+                    {
+                        try { EdsTerminateSDK(); } catch { }
+                        isSdkInitialized = false;
+                    }
+                });
+            }
+            catch { }
+            cameraDispatcher.BeginInvokeShutdown(DispatcherPriority.Send);
+
+            ScheduleBuildOutputCleanup();
+            base.OnClosed(e);
+        }
+
+    }
+}
