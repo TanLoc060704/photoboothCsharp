@@ -129,6 +129,9 @@ namespace photoboothC
         private const uint EdsObjectEvent_DirItemRequestTransfer = 0x00000208;
         private const uint EdsError_TakePictureAfNg = 0x00008D01;
         private const uint EdsError_TakePictureSpecialMovieModeNg = 0x00008D0C;
+        private const int LiveViewWebSocketFrameDelayMs = 33; // ~30 FPS. Use 16 for ~60 FPS if the camera/USB can keep up.
+        private const int LiveViewCaptureEventPollDelayMs = 10;
+        private const int LocalPreviewIntervalMs = 200; // Keep WPF preview lighter; WebSocket still receives frames faster.
         private static readonly byte[] CapturedImageHeader = Encoding.ASCII.GetBytes("CAPTURE:");
         private const string PhotoUrlMessagePrefix = "PHOTO_URL:";
         private static readonly Uri ApiBaseUri = new("http://localhost:5000/");
@@ -506,7 +509,7 @@ namespace photoboothC
                                                     Marshal.Copy(dataPtr, buffer, 0, (int)length);
 
                                                     long now = Environment.TickCount64;
-                                                    if (now - lastLocalPreviewAt >= 200)
+                                                    if (now - lastLocalPreviewAt >= LocalPreviewIntervalMs)
                                                     {
                                                         RenderPreview(buffer);
                                                         lastLocalPreviewAt = now;
@@ -548,7 +551,9 @@ namespace photoboothC
                         }
 
                         // Khi chụp, poll object event nhanh để bắt đầu tải file ngay khi Canon báo sẵn sàng.
-                        await Task.Delay(Volatile.Read(ref isCapturePending) == 1 ? 10 : 50);
+                        await Task.Delay(Volatile.Read(ref isCapturePending) == 1
+                            ? LiveViewCaptureEventPollDelayMs
+                            : LiveViewWebSocketFrameDelayMs);
                     }
                 }
                 finally
