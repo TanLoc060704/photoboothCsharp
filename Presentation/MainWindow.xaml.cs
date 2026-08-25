@@ -22,6 +22,8 @@ namespace photoboothC
 {
     public partial class MainWindow : Window
     {
+        public static MainWindow? Current { get; private set; }
+
         // ============================================================
         // VARIABLES
         // ============================================================
@@ -53,6 +55,7 @@ namespace photoboothC
 
         public MainWindow()
         {
+            Current = this;
             objectEventHandler = HandleObjectEvent;
             using var cameraDispatcherReady = new ManualResetEventSlim(false);
             Dispatcher? createdCameraDispatcher = null;
@@ -84,6 +87,11 @@ namespace photoboothC
 
         protected override void OnClosed(EventArgs e)
         {
+            if (ReferenceEquals(Current, this))
+            {
+                Current = null;
+            }
+
             isLiveViewRunning = false;
             shutdown.Cancel();
             try { webSocketServer?.Stop(); } catch { }

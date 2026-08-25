@@ -132,6 +132,9 @@ namespace photoboothC
         private const int LiveViewWebSocketFrameDelayMs = 33; // ~30 FPS. Use 16 for ~60 FPS if the camera/USB can keep up.
         private const int LiveViewCaptureEventPollDelayMs = 10;
         private const int LocalPreviewIntervalMs = 200; // Keep WPF preview lighter; WebSocket still receives frames faster.
+        private const int LiveViewReconnectErrorThreshold = 150;
+        private const int CameraReconnectDelayMs = 1500;
+        private const int CameraReconnectRetryCount = 10;
         private static readonly byte[] CapturedImageHeader = Encoding.ASCII.GetBytes("CAPTURE:");
         private const string PhotoUrlMessagePrefix = "PHOTO_URL:";
         private static readonly Uri ApiBaseUri = new("http://localhost:5000/");
@@ -297,6 +300,51 @@ namespace photoboothC
             }, DispatcherPriority.Render);
         }
 
+        private void ReleaseCameraSession()
+        {
+            if (cameraRef != IntPtr.Zero && isSessionOpen)
+            {
+                try
+                {
+                    uint evfMode = 0;
+                    uint evfErr = EdsSetPropertyData(cameraRef, EdsPropertyID_Evf_Mode, 0,
+                        sizeof(uint), ref evfMode);
+                    Log($"ReleaseCameraSession EdsSetPropertyData Evf_Mode=0 result=0x{evfErr:X8}");
+                }
+                catch (Exception ex)
+                {
+                    Log($"ReleaseCameraSession disable EVF exception: {ex.Message}");
+                }
+
+                try
+                {
+                    uint closeErr = EdsCloseSession(cameraRef);
+                    Log($"ReleaseCameraSession EdsCloseSession result=0x{closeErr:X8}");
+                }
+                catch (Exception ex)
+                {
+                    Log($"ReleaseCameraSession close exception: {ex.Message}");
+                }
+
+                isSessionOpen = false;
+            }
+
+            if (cameraRef != IntPtr.Zero)
+            {
+                try
+                {
+                    uint releaseErr = EdsRelease(cameraRef);
+                    Log($"ReleaseCameraSession EdsRelease camera result=0x{releaseErr:X8}");
+                }
+                catch (Exception ex)
+                {
+                    Log($"ReleaseCameraSession release exception: {ex.Message}");
+                }
+
+                cameraRef = IntPtr.Zero;
+            }
+        }
+
         // ============================================================
         // INITIALIZE CAMERA
         // ============================================================
@@ -313,6 +361,10 @@ namespace photoboothC
             {
                 Log("InitCameraAndLiveView begin.");
                 SetUploadStatus("Đang kết nối camera...");
+                lock (cameraLock)
+                {
+                    ReleaseCameraSession();
+                }
 
                 uint err = 0;
                 if (!isSdkInitialized)
@@ -337,6 +389,7 @@ namespace photoboothC
                 if (err != 0 || cameraListRef == IntPtr.Zero)
                 {
                     SetTitle($"EdsGetCameraList Error: 0x{err:X8}");
+                    SetUploadStatus("Không thể quét camera. Đang chờ kết nối lại...");
                     return;
                 }
 
@@ -346,6 +399,7 @@ namespace photoboothC
                 if (cameraCount <= 0)
                 {
                     SetTitle("Chưa cắm máy ảnh!");
+                    SetUploadStatus("Chưa thấy camera. Bật/cắm lại camera rồi app sẽ thử kết nối lại.");
                     EdsRelease(cameraListRef);
                     return;
                 }
@@ -365,6 +419,11 @@ namespace photoboothC
                 if (err != 0)
                 {
                     SetTitle($"EdsOpenSession Error: 0x{err:X8}");
+                    SetUploadStatus("Mở session camera thất bại. Đang chờ kết nối lại...");
+                    lock (cameraLock)
+                    {
+                        ReleaseCameraSession();
+                    }
                     return;
                 }
                 isSessionOpen = true;
@@ -471,6 +530,7 @@ namespace photoboothC
             {
                 int consecutiveErrors = 0;
                 long lastLocalPreviewAt = 0;
+                bool shouldReconnect = false;
                 try
                 {
                     while (isLiveViewRunning && cameraRef != IntPtr.Zero)
@@ -550,6 +610,17 @@ namespace photoboothC
                             }
                         }
 
+                        if (consecutiveErrors >= LiveViewReconnectErrorThreshold &&
+                            Volatile.Read(ref isCapturePending) == 0)
+                        {
+                            Log($"Live View reached reconnect threshold. errors={consecutiveErrors}");
+                            SetTitle("Mất kết nối Live View, đang kết nối lại camera...");
+                            SetUploadStatus("Camera có thể vừa ngủ hoặc mất USB. App đang tự kết nối lại...");
+                            isLiveViewRunning = false;
+                            shouldReconnect = true;
+                            break;
+                        }
+
                         // Khi chụp, poll object event nhanh để bắt đầu tải file ngay khi Canon báo sẵn sàng.
                         await Task.Delay(Volatile.Read(ref isCapturePending) == 1
                             ? LiveViewCaptureEventPollDelayMs
@@ -560,6 +631,11 @@ namespace photoboothC
                 {
                     Interlocked.Exchange(ref isStreamingLoopRunning, 0);
                     Log("Streaming loop stopped.");
+                }
+
+                if (shouldReconnect && !shutdown.IsCancellationRequested)
+                {
+                    await ReconnectCameraAfterDisconnectAsync("live view consecutive errors");
                 }
             });
         }
@@ -572,7 +648,9 @@ namespace photoboothC
         {
             if (cameraRef == IntPtr.Zero || !isSessionOpen)
             {
-                MessageBox.Show("Máy ảnh chưa sẵn sàng!", "Photobooth");
+                SetUploadStatus("Máy ảnh chưa sẵn sàng. Đang thử kết nối lại...");
+                _ = ReconnectCameraAfterDisconnectAsync("capture clicked without open session");
+                MessageBox.Show("Máy ảnh chưa sẵn sàng, app đang thử kết nối lại.", "Photobooth");
                 return;
             }
 
@@ -820,6 +898,77 @@ namespace photoboothC
             });
         }
 
+        public Task WakeCameraAsync(string reason = "api")
+        {
+            return ReconnectCameraAfterDisconnectAsync($"wake camera: {reason}");
+        }
+
+        public bool IsCameraSessionOpen => cameraRef != IntPtr.Zero && isSessionOpen;
+
+        private Task ReconnectCameraAfterDisconnectAsync(string reason)
+        {
+            return RunOnCameraThreadAsync(async () =>
+            {
+                bool resetStarted = false;
+                try
+                {
+                    if (Interlocked.CompareExchange(ref isCameraResetting, 1, 0) != 0)
+                    {
+                        Log("ReconnectCameraAfterDisconnect skipped: reconnect already running.");
+                        return;
+                    }
+                    resetStarted = true;
+
+                    Log($"ReconnectCameraAfterDisconnect requested. reason={reason}");
+                    SetCaptureButtonEnabled(false);
+                    Interlocked.Exchange(ref isCapturePending, 0);
+                    Interlocked.Exchange(ref streamedFrameCount, 0);
+
+                    lock (cameraLock)
+                    {
+                        ReleaseCameraSession();
+                    }
+
+                    for (int attempt = 1; attempt <= CameraReconnectRetryCount; attempt++)
+                    {
+                        Log($"ReconnectCameraAfterDisconnect attempt {attempt}/{CameraReconnectRetryCount}");
+                        SetUploadStatus($"Đang đánh thức/kết nối lại camera ({attempt}/{CameraReconnectRetryCount})...");
+
+                        await Task.Delay(CameraReconnectDelayMs, shutdown.Token);
+                        await InitCameraAndLiveView();
+
+                        if (cameraRef != IntPtr.Zero && isSessionOpen)
+                        {
+                            break;
+                        }
+                    }
+
+                    if (cameraRef != IntPtr.Zero && isSessionOpen)
+                    {
+                        SetUploadStatus("Camera đã kết nối lại.");
+                        SetCaptureButtonEnabled(true);
+                    }
+                    else
+                    {
+                        SetUploadStatus("Chưa kết nối lại được camera. Kiểm tra nguồn/USB rồi bấm Restart Live View.");
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    Log($"ReconnectCameraAfterDisconnect exception: {ex}");
+                    SetTitle($"Reconnect camera error: {ex.Message}");
+                    SetUploadStatus("Kết nối lại camera thất bại. Kiểm tra camera rồi thử Restart Live View.");
+                }
+                finally
+                {
+                    if (resetStarted)
+                    {
+                        Interlocked.Exchange(ref isCameraResetting, 0);
+                    }
+                }
+            });
+        }
+
         private Task ResetCameraSessionAsync(string reason)
         {
             return RunOnCameraThreadAsync(async () =>
@@ -846,20 +995,7 @@ namespace photoboothC
 
                     lock (cameraLock)
                     {
-                        if (cameraRef != IntPtr.Zero && isSessionOpen)
-                        {
-                            uint closeErr = EdsCloseSession(cameraRef);
-                            Log($"ResetCameraSession EdsCloseSession result=0x{closeErr:X8}");
-                            isSessionOpen = false;
-                        }
-
-                        if (cameraRef != IntPtr.Zero)
-                        {
-                            uint releaseErr = EdsRelease(cameraRef);
-                            Log($"ResetCameraSession EdsRelease camera result=0x{releaseErr:X8}");
-                            cameraRef = IntPtr.Zero;
-                        }
-
+                        ReleaseCameraSession();
                     }
 
                     Interlocked.Exchange(ref streamedFrameCount, 0);
