@@ -258,6 +258,8 @@ namespace photoboothC
                     byte[] photo = new byte[(int)info.Size];
                     Marshal.Copy(dataPtr, photo, 0, photo.Length);
                     Log($"Photo copied from Canon memory. bytes={photo.Length}, file={info.FileName}");
+                    BroadcastCapturedImage(photo);
+                    Log($"Captured image broadcast to frontend before NAS upload. file={info.FileName}");
                     Interlocked.Exchange(ref isUploadPending, 1);
                     Interlocked.Exchange(ref isCapturePending, 0);
                     _ = UploadAndBroadcastPhotoAsync(photo, info.FileName, requestedAt, downloadStartedAt);
