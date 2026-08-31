@@ -1,8 +1,8 @@
 {
   "PhotoBooth": {
     "BackendBaseUrl": "http://cam-dd.synology.me:8080/",
-    "DeviceCode": "PB-Q1-01",
-    "ApiKey": "key_pb_q1_01_abc123",
+    "DeviceCode": "icool-svh",
+    "ApiKey": "$2a$12$LbjKn3O1lvZ0HoZ4kxtdmuNbAasOTGHRKnDdwxJZgWKrMlfrIq/hy",
     "StatusUpdateIntervalSeconds": 10
   }
 }
