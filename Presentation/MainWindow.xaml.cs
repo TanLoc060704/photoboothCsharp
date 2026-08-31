@@ -135,5 +135,29 @@ namespace photoboothC
             base.OnClosed(e);
         }
 
+        private void BtnSettings_Click(object sender, RoutedEventArgs e)
+        {
+            var passwordDialog = new PasswordDialog
+            {
+                Owner = this
+            };
+
+            if (passwordDialog.ShowDialog() != true)
+            {
+                return;
+            }
+
+            var settingsWindow = new SettingsWindow
+            {
+                Owner = this
+            };
+
+            if (settingsWindow.ShowDialog() == true)
+            {
+                Log("Settings saved to photobooth.json. Restart the app to apply all settings.");
+                SetUploadStatus("Đã lưu setting. Tắt mở lại app để áp dụng đầy đủ.");
+            }
+        }
+
     }
 }

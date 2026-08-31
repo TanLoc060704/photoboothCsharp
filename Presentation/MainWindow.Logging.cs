@@ -98,7 +98,6 @@ namespace photoboothC
             [
                 Path.Combine(projectRoot, "bin"),
                 Path.Combine(projectRoot, "obj"),
-                Path.Combine(projectRoot, "artifacts"),
                 Path.Combine(projectRoot, ".build-check")
             ];
 

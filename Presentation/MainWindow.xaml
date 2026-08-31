@@ -33,6 +33,7 @@
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="160"/>
+                <ColumnDefinition Width="120"/>
             </Grid.ColumnDefinitions>
 
             <Button x:Name="btnCapture"
@@ -46,6 +47,13 @@
                     Grid.Column="1"
                     Content="LIVE VIEW"
                     Click="BtnRestartLiveView_Click"
+                    FontSize="14"
+                    Margin="8,0,0,0"/>
+
+            <Button x:Name="btnSettings"
+                    Grid.Column="2"
+                    Content="SETTING"
+                    Click="BtnSettings_Click"
                     FontSize="14"
                     Margin="8,0,0,0"/>
         </Grid>
