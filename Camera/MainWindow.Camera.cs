@@ -905,7 +905,14 @@ namespace photoboothC
             return ReconnectCameraAfterDisconnectAsync($"wake camera: {reason}");
         }
 
-        public bool IsCameraSessionOpen => cameraRef != IntPtr.Zero && isSessionOpen;
+        public bool IsCameraSessionOpen => Volatile.Read(ref isSessionOpen);
+
+        public bool IsPhotoBoothReady =>
+            IsCameraSessionOpen &&
+            Volatile.Read(ref isCameraInitializing) == 0 &&
+            Volatile.Read(ref isCameraResetting) == 0 &&
+            Volatile.Read(ref isCapturePending) == 0 &&
+            Volatile.Read(ref isUploadPending) == 0;
 
         private Task ReconnectCameraAfterDisconnectAsync(string reason)
         {

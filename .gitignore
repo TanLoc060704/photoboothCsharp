@@ -19,6 +19,7 @@ artifacts/
 
 ## Local secrets
 .env
+photobooth.json
 
 ## OS files
 Thumbs.db

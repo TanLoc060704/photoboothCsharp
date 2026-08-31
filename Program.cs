@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Configuration;
 using System.IO;
 using System.Windows;
 
@@ -15,8 +16,24 @@ public static class Program
     {
         DotEnv.Load(Path.Combine(AppContext.BaseDirectory, ".env"));
         var builder = WebApplication.CreateBuilder(args);
+        builder.Configuration.AddJsonFile(
+            Path.Combine(AppContext.BaseDirectory, "photobooth.json"),
+            optional: false,
+            reloadOnChange: true);
 
         builder.Services.AddControllers();
+        builder.Services
+            .AddOptions<PhotoBoothOptions>()
+            .Bind(builder.Configuration.GetSection(PhotoBoothOptions.SectionName))
+            .Validate(options => Uri.TryCreate(options.BackendBaseUrl, UriKind.Absolute, out _),
+                "PhotoBooth:BackendBaseUrl must be an absolute URL.")
+            .Validate(options => !string.IsNullOrWhiteSpace(options.DeviceCode),
+                "PhotoBooth:DeviceCode is required.")
+            .Validate(options => !string.IsNullOrWhiteSpace(options.ApiKey),
+                "PhotoBooth:ApiKey is required.")
+            .Validate(options => options.StatusUpdateIntervalSeconds >= 5,
+                "PhotoBooth:StatusUpdateIntervalSeconds must be at least 5.")
+            .ValidateOnStart();
         builder.Services.Configure<StorageOptions>(builder.Configuration.GetSection("Storage"));
         builder.Services.Configure<FormOptions>(options =>
         {
@@ -27,6 +44,8 @@ public static class Program
             options.Limits.MaxRequestBodySize = 25L * 1024 * 1024;
         });
         builder.Services.AddHttpClient<PhotoStorageService>();
+        builder.Services.AddHttpClient<PhotoBoothStatusReporter>();
+        builder.Services.AddHostedService(provider => provider.GetRequiredService<PhotoBoothStatusReporter>());
 
         var webApp = builder.Build();
         webApp.MapControllers();

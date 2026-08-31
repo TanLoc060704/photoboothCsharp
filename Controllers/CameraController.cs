@@ -36,7 +36,7 @@ public sealed class CameraController : ControllerBase
         MainWindow? window = MainWindow.Current;
         return Ok(new
         {
-            ready = window is not null,
+            ready = window?.IsPhotoBoothReady ?? false,
             connected = window?.IsCameraSessionOpen ?? false
         });
     }
