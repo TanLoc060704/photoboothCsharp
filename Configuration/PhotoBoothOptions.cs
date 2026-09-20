@@ -11,4 +11,6 @@ public sealed class PhotoBoothOptions
     public string ApiKey { get; set; } = string.Empty;
 
     public int StatusUpdateIntervalSeconds { get; set; } = 10;
+
+    public int AutoCloseAfterMinutes { get; set; } = 4;
 }

@@ -23,7 +23,8 @@ public static class PhotoBoothSettingsStore
             BackendBaseUrl = section?["BackendBaseUrl"]?.GetValue<string>() ?? string.Empty,
             DeviceCode = section?["DeviceCode"]?.GetValue<string>() ?? string.Empty,
             ApiKey = section?["ApiKey"]?.GetValue<string>() ?? string.Empty,
-            StatusUpdateIntervalSeconds = section?["StatusUpdateIntervalSeconds"]?.GetValue<int>() ?? 10
+            StatusUpdateIntervalSeconds = section?["StatusUpdateIntervalSeconds"]?.GetValue<int>() ?? 10,
+            AutoCloseAfterMinutes = section?["AutoCloseAfterMinutes"]?.GetValue<int>() ?? 4
         };
     }
 
@@ -37,6 +38,7 @@ public static class PhotoBoothSettingsStore
         section["DeviceCode"] = options.DeviceCode.Trim();
         section["ApiKey"] = options.ApiKey.Trim();
         section["StatusUpdateIntervalSeconds"] = options.StatusUpdateIntervalSeconds;
+        section["AutoCloseAfterMinutes"] = options.AutoCloseAfterMinutes;
 
         File.WriteAllText(SettingsFilePath, root.ToJsonString(WriteOptions));
     }

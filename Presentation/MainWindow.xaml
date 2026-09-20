@@ -13,6 +13,23 @@
         <!-- Thêm x:Name="imgLiveView" ở đây -->
         <Image x:Name="imgLiveView" Grid.Row="0" Margin="10"/>
 
+        <Border Grid.Row="0"
+                HorizontalAlignment="Right"
+                VerticalAlignment="Top"
+                Margin="0,18,18,0"
+                Padding="8,4"
+                Background="#AA111111"
+                CornerRadius="4"
+                Panel.ZIndex="20"
+                IsHitTestVisible="False">
+            <TextBlock x:Name="txtAutoCloseCountdown"
+                       Foreground="White"
+                       FontFamily="Consolas"
+                       FontSize="13"
+                       FontWeight="SemiBold"
+                       Text="04:00"/>
+        </Border>
+
         <TextBlock x:Name="txtUploadStatus"
                    Grid.Row="1"
                    Margin="10,0"

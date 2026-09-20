@@ -48,6 +48,8 @@ namespace photoboothC
         private readonly Dispatcher cameraDispatcher;
         private readonly Thread cameraThread;
         private readonly object logLock = new();
+        private DispatcherTimer? autoCloseTimer;
+        private DateTime autoCloseAt;
         private readonly string logFilePath = Path.Combine(
             AppContext.BaseDirectory,
             "logs",
@@ -77,6 +79,7 @@ namespace photoboothC
             InitializeComponent();
             apiClient.Timeout = TimeSpan.FromSeconds(20);
             Log($"App started. BaseDir={AppContext.BaseDirectory}");
+            StartAutoCloseTimer();
             StartWebSocketServer();
             _ = RunOnCameraThreadAsync(InitCameraAndLiveView);
         }
@@ -93,6 +96,7 @@ namespace photoboothC
             }
 
             isLiveViewRunning = false;
+            autoCloseTimer?.Stop();
             shutdown.Cancel();
             try { webSocketServer?.Stop(); } catch { }
             foreach (WebSocketClient client in clients.Values)
@@ -157,6 +161,40 @@ namespace photoboothC
                 Log("Settings saved to photobooth.json. Restart the app to apply all settings.");
                 SetUploadStatus("Đã lưu setting. Tắt mở lại app để áp dụng đầy đủ.");
             }
+        }
+
+        private void StartAutoCloseTimer()
+        {
+            PhotoBoothOptions options = PhotoBoothSettingsStore.Load();
+            int minutes = Math.Max(1, options.AutoCloseAfterMinutes);
+            autoCloseAt = DateTime.Now.AddMinutes(minutes);
+
+            autoCloseTimer = new DispatcherTimer
+            {
+                Interval = TimeSpan.FromSeconds(1)
+            };
+            autoCloseTimer.Tick += (_, _) =>
+            {
+                UpdateAutoCloseCountdown(minutes);
+            };
+            autoCloseTimer.Start();
+            UpdateAutoCloseCountdown(minutes);
+            Log($"Auto close timer started: {minutes} minute(s).");
+        }
+
+        private void UpdateAutoCloseCountdown(int configuredMinutes)
+        {
+            TimeSpan remaining = autoCloseAt - DateTime.Now;
+            if (remaining <= TimeSpan.Zero)
+            {
+                txtAutoCloseCountdown.Text = "00:00";
+                autoCloseTimer?.Stop();
+                Log($"Auto closing app after {configuredMinutes} minute(s).");
+                Close();
+                return;
+            }
+
+            txtAutoCloseCountdown.Text = $"{(int)remaining.TotalMinutes:00}:{remaining.Seconds:00}";
         }
 
     }

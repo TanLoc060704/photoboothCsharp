@@ -20,6 +20,7 @@ public partial class SettingsWindow : Window
         txtDeviceCode.Text = options.DeviceCode;
         txtApiKey.Text = options.ApiKey;
         txtStatusIntervalSeconds.Text = options.StatusUpdateIntervalSeconds.ToString();
+        txtAutoCloseAfterMinutes.Text = options.AutoCloseAfterMinutes.ToString();
 
         txtStoragePublicUrl.Text = envSettings.StoragePublicUrl;
         txtStorageWebDavBaseUrl.Text = envSettings.StorageWebDavBaseUrl;
@@ -51,6 +52,12 @@ public partial class SettingsWindow : Window
         if (!int.TryParse(txtStatusIntervalSeconds.Text.Trim(), out int intervalSeconds) || intervalSeconds < 5)
         {
             MessageBox.Show(this, "Status Interval must be at least 5 seconds.", "Setting", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        if (!int.TryParse(txtAutoCloseAfterMinutes.Text.Trim(), out int autoCloseMinutes) || autoCloseMinutes < 1)
+        {
+            MessageBox.Show(this, "Auto Close Time must be at least 1 minute.", "Setting", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
@@ -89,7 +96,8 @@ public partial class SettingsWindow : Window
             BackendBaseUrl = txtBackendBaseUrl.Text,
             DeviceCode = txtDeviceCode.Text,
             ApiKey = txtApiKey.Text,
-            StatusUpdateIntervalSeconds = intervalSeconds
+            StatusUpdateIntervalSeconds = intervalSeconds,
+            AutoCloseAfterMinutes = autoCloseMinutes
         });
 
         EnvSettingsStore.Save(new EnvSettings

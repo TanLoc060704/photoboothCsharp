@@ -18,6 +18,7 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
@@ -73,57 +74,67 @@
                  Margin="0,0,0,12"/>
 
         <TextBlock Grid.Row="5"
+                   Grid.Column="0"
+                   Text="Auto Close Time (minutes)"
+                   VerticalAlignment="Center"
+                   Margin="0,0,12,12"/>
+        <TextBox x:Name="txtAutoCloseAfterMinutes"
+                 Grid.Row="5"
+                 Grid.Column="1"
+                 Margin="0,0,0,12"/>
+
+        <TextBlock Grid.Row="6"
                    Grid.ColumnSpan="2"
                    Text=".env"
                    FontWeight="Bold"
                    Margin="0,10,0,12"/>
 
-        <TextBlock Grid.Row="6"
+        <TextBlock Grid.Row="7"
                    Grid.Column="0"
                    Text="Storage Public URL"
                    VerticalAlignment="Center"
                    Margin="0,0,12,12"/>
         <TextBox x:Name="txtStoragePublicUrl"
-                 Grid.Row="6"
-                 Grid.Column="1"
-                 Margin="0,0,0,12"/>
-
-        <TextBlock Grid.Row="7"
-                   Grid.Column="0"
-                   Text="WebDAV Base URL"
-                   VerticalAlignment="Center"
-                   Margin="0,0,12,12"/>
-        <TextBox x:Name="txtStorageWebDavBaseUrl"
                  Grid.Row="7"
                  Grid.Column="1"
                  Margin="0,0,0,12"/>
 
         <TextBlock Grid.Row="8"
                    Grid.Column="0"
-                   Text="WebDAV Username"
+                   Text="WebDAV Base URL"
                    VerticalAlignment="Center"
                    Margin="0,0,12,12"/>
-        <TextBox x:Name="txtStorageWebDavUsername"
+        <TextBox x:Name="txtStorageWebDavBaseUrl"
                  Grid.Row="8"
                  Grid.Column="1"
                  Margin="0,0,0,12"/>
 
         <TextBlock Grid.Row="9"
                    Grid.Column="0"
+                   Text="WebDAV Username"
+                   VerticalAlignment="Center"
+                   Margin="0,0,12,12"/>
+        <TextBox x:Name="txtStorageWebDavUsername"
+                 Grid.Row="9"
+                 Grid.Column="1"
+                 Margin="0,0,0,12"/>
+
+        <TextBlock Grid.Row="10"
+                   Grid.Column="0"
                    Text="WebDAV Password"
                    VerticalAlignment="Center"
                    Margin="0,0,12,12"/>
         <PasswordBox x:Name="txtStorageWebDavPassword"
-                     Grid.Row="9"
+                     Grid.Row="10"
                      Grid.Column="1"
                      Margin="0,0,0,12"/>
 
-        <TextBlock Grid.Row="10"
+        <TextBlock Grid.Row="11"
                    Grid.Column="0"
                    Text="Kestrel HTTP URL"
                    VerticalAlignment="Top"
                    Margin="0,0,12,12"/>
-        <StackPanel Grid.Row="10"
+        <StackPanel Grid.Row="11"
                     Grid.Column="1">
             <TextBox x:Name="txtKestrelHttpUrl"
                      Margin="0,0,0,8"/>
@@ -133,7 +144,7 @@
                        Foreground="#666"/>
         </StackPanel>
 
-        <StackPanel Grid.Row="11"
+        <StackPanel Grid.Row="12"
                     Grid.ColumnSpan="2"
                     Orientation="Horizontal"
                     HorizontalAlignment="Right">

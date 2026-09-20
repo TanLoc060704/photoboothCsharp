@@ -33,6 +33,8 @@ public static class Program
                 "PhotoBooth:ApiKey is required.")
             .Validate(options => options.StatusUpdateIntervalSeconds >= 5,
                 "PhotoBooth:StatusUpdateIntervalSeconds must be at least 5.")
+            .Validate(options => options.AutoCloseAfterMinutes >= 1,
+                "PhotoBooth:AutoCloseAfterMinutes must be at least 1.")
             .ValidateOnStart();
         builder.Services.Configure<StorageOptions>(builder.Configuration.GetSection("Storage"));
         builder.Services.Configure<FormOptions>(options =>
