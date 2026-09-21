@@ -12,5 +12,9 @@ public sealed class PhotoBoothOptions
 
     public int StatusUpdateIntervalSeconds { get; set; } = 10;
 
-    public int AutoCloseAfterMinutes { get; set; } = 4;
+    // 0 keeps the camera host alive for the whole production shift.
+    public int AutoCloseAfterMinutes { get; set; } = 0;
+
+    // 0 keeps Live View running; a positive value sleeps EVF but keeps USB connected.
+    public int LiveViewIdleTimeoutMinutes { get; set; } = 4;
 }

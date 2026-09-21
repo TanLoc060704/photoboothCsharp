@@ -24,7 +24,8 @@ public static class PhotoBoothSettingsStore
             DeviceCode = section?["DeviceCode"]?.GetValue<string>() ?? string.Empty,
             ApiKey = section?["ApiKey"]?.GetValue<string>() ?? string.Empty,
             StatusUpdateIntervalSeconds = section?["StatusUpdateIntervalSeconds"]?.GetValue<int>() ?? 10,
-            AutoCloseAfterMinutes = section?["AutoCloseAfterMinutes"]?.GetValue<int>() ?? 4
+            AutoCloseAfterMinutes = section?["AutoCloseAfterMinutes"]?.GetValue<int>() ?? 0,
+            LiveViewIdleTimeoutMinutes = section?["LiveViewIdleTimeoutMinutes"]?.GetValue<int>() ?? 4
         };
     }
 
@@ -39,6 +40,7 @@ public static class PhotoBoothSettingsStore
         section["ApiKey"] = options.ApiKey.Trim();
         section["StatusUpdateIntervalSeconds"] = options.StatusUpdateIntervalSeconds;
         section["AutoCloseAfterMinutes"] = options.AutoCloseAfterMinutes;
+        section["LiveViewIdleTimeoutMinutes"] = options.LiveViewIdleTimeoutMinutes;
 
         File.WriteAllText(SettingsFilePath, root.ToJsonString(WriteOptions));
     }

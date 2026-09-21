@@ -139,6 +139,75 @@ namespace photoboothC
         private const string PhotoUrlMessagePrefix = "PHOTO_URL:";
         private static readonly Uri ApiBaseUri = new("http://localhost:5000/");
 
+        private void StartLiveViewIdleTimer()
+        {
+            liveViewIdleTimeoutMinutes = Math.Max(0,
+                PhotoBoothSettingsStore.Load().LiveViewIdleTimeoutMinutes);
+            liveViewIdleTimer = new System.Threading.Timer(
+                _ => _ = SleepLiveViewAfterIdleAsync(), null,
+                Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            ResetLiveViewIdleTimer("application start");
+        }
+
+        private void ResetLiveViewIdleTimer(string reason)
+        {
+            if (liveViewIdleTimeoutMinutes <= 0 || shutdown.IsCancellationRequested)
+                return;
+
+            liveViewIdleTimer?.Change(
+                TimeSpan.FromMinutes(liveViewIdleTimeoutMinutes), Timeout.InfiniteTimeSpan);
+            Log($"Live View idle timer reset. reason={reason}, minutes={liveViewIdleTimeoutMinutes}");
+        }
+
+        private Task SleepLiveViewAfterIdleAsync()
+        {
+            return RunOnCameraThreadAsync(async () =>
+            {
+                if (Volatile.Read(ref isCapturePending) != 0 || Volatile.Read(ref isUploadPending) != 0 ||
+                    Volatile.Read(ref isCameraResetting) != 0)
+                {
+                    ResetLiveViewIdleTimer("camera is busy");
+                    return;
+                }
+
+                if (!isSessionOpen || cameraRef == IntPtr.Zero || !isLiveViewRunning)
+                    return;
+
+                Log("Live View idle timeout reached; sleeping EVF while keeping the camera session open.");
+                isLiveViewRunning = false;
+                for (int i = 0; i < 40 && Volatile.Read(ref isStreamingLoopRunning) != 0; i++)
+                    await Task.Delay(50, shutdown.Token);
+
+                if (Volatile.Read(ref isStreamingLoopRunning) != 0)
+                {
+                    Log("Live View sleep skipped because the streaming loop did not stop.");
+                    ResetLiveViewIdleTimer("streaming loop still stopping");
+                    return;
+                }
+
+                lock (cameraLock)
+                {
+                    uint outputErr = EdsGetPropertyData(cameraRef, EdsPropertyID_Evf_OutputDevice, 0,
+                        sizeof(uint), out uint evfOutputDevice);
+                    if (outputErr == 0)
+                    {
+                        evfOutputDevice &= ~2u; // Remove PC output only; keep the USB session open.
+                        outputErr = EdsSetPropertyData(cameraRef, EdsPropertyID_Evf_OutputDevice, 0,
+                            sizeof(uint), ref evfOutputDevice);
+                    }
+                    Log($"SleepLiveView set Evf_OutputDevice without PC result=0x{outputErr:X8}");
+
+                    uint evfMode = 0;
+                    uint modeErr = EdsSetPropertyData(cameraRef, EdsPropertyID_Evf_Mode, 0,
+                        sizeof(uint), ref evfMode);
+                    Log($"SleepLiveView set Evf_Mode=0 result=0x{modeErr:X8}");
+                }
+
+                SetTitle("Canon Photobooth - Live View đang ngủ, USB vẫn kết nối");
+                SetUploadStatus("Live View đã ngủ do không hoạt động. Camera vẫn kết nối và sẽ tự bật lại.");
+            });
+        }
+
         private Task RunOnCameraThreadAsync(Action action)
         {
             if (cameraDispatcher.CheckAccess())
@@ -503,6 +572,7 @@ namespace photoboothC
                     : $"Đang chờ Live View (Evf_Mode optional: 0x{evfModeErr:X8})...");
 
                 StartStreaming();
+                ResetLiveViewIdleTimer("camera initialized");
                 SetUploadStatus("Camera đã kết nối, Live View đang khởi động.");
             }
             catch (Exception ex)
@@ -678,6 +748,7 @@ namespace photoboothC
             {
                 try
                 {
+                    ResetLiveViewIdleTimer("capture requested");
                     Log($"Capture requested. capturePending={Volatile.Read(ref isCapturePending)}, uploadPending={Volatile.Read(ref isUploadPending)}");
                     if (Interlocked.CompareExchange(ref isCapturePending, 1, 0) != 0)
                     {
@@ -854,7 +925,7 @@ namespace photoboothC
 
         private Task RestartLiveViewAsync(string reason)
         {
-            return RunOnCameraThreadAsync(() =>
+            return RunOnCameraThreadAsync(async () =>
             {
                 try
                 {
@@ -863,10 +934,11 @@ namespace photoboothC
                     if (cameraRef == IntPtr.Zero || !isSessionOpen)
                     {
                         Log("RestartLiveView: camera session is not open, trying InitCameraAndLiveView.");
-                        _ = InitCameraAndLiveView();
+                        await ReconnectCameraAfterDisconnectAsync($"restart Live View without session: {reason}");
                         return;
                     }
 
+                    uint outputErr;
                     lock (cameraLock)
                     {
                         uint evfMode = 1;
@@ -874,7 +946,7 @@ namespace photoboothC
                             sizeof(uint), ref evfMode);
                         Log($"RestartLiveView EdsSetPropertyData Evf_Mode=1 result=0x{modeErr:X8}");
 
-                        uint outputErr = EdsGetPropertyData(cameraRef, EdsPropertyID_Evf_OutputDevice, 0,
+                        outputErr = EdsGetPropertyData(cameraRef, EdsPropertyID_Evf_OutputDevice, 0,
                             sizeof(uint), out uint evfOutputDevice);
                         Log($"RestartLiveView EdsGetPropertyData Evf_OutputDevice result=0x{outputErr:X8}, value=0x{evfOutputDevice:X8}");
                         if (outputErr == 0)
@@ -886,9 +958,17 @@ namespace photoboothC
                         }
                     }
 
+                    if (outputErr != 0)
+                    {
+                        Log($"RestartLiveView detected a stale session. error=0x{outputErr:X8}");
+                        await ReconnectCameraAfterDisconnectAsync($"stale session while restarting Live View: {reason}");
+                        return;
+                    }
+
                     isLiveViewRunning = true;
                     Interlocked.Exchange(ref streamedFrameCount, 0);
                     StartStreaming();
+                    ResetLiveViewIdleTimer(reason);
                     SetTitle("Canon Photobooth - restarting Live View...");
                     SetUploadStatus("Đã restart Live View.");
                 }
@@ -902,7 +982,19 @@ namespace photoboothC
 
         public Task WakeCameraAsync(string reason = "api")
         {
-            return ReconnectCameraAfterDisconnectAsync($"wake camera: {reason}");
+            return RunOnCameraThreadAsync(async () =>
+            {
+                if (cameraRef != IntPtr.Zero && isSessionOpen &&
+                    Volatile.Read(ref isCameraResetting) == 0)
+                {
+                    Log($"WakeCamera: reusing the existing session. reason={reason}");
+                    await RestartLiveViewAsync($"wake camera: {reason}");
+                    return;
+                }
+
+                Log($"WakeCamera: no open session; reconnecting. reason={reason}");
+                await ReconnectCameraAfterDisconnectAsync($"wake camera: {reason}");
+            });
         }
 
         public bool IsCameraSessionOpen => Volatile.Read(ref isSessionOpen);
@@ -932,6 +1024,22 @@ namespace photoboothC
                     SetCaptureButtonEnabled(false);
                     Interlocked.Exchange(ref isCapturePending, 0);
                     Interlocked.Exchange(ref streamedFrameCount, 0);
+
+                    // Never release an EDSDK camera reference while the old EVF loop can
+                    // still use it. Session churn and this race can leave some Canon bodies
+                    // unavailable until their power is cycled.
+                    isLiveViewRunning = false;
+                    for (int i = 0; i < 40 && Volatile.Read(ref isStreamingLoopRunning) != 0; i++)
+                    {
+                        await Task.Delay(50, shutdown.Token);
+                    }
+
+                    if (Volatile.Read(ref isStreamingLoopRunning) != 0)
+                    {
+                        Log("Reconnect aborted: the previous Live View loop did not stop safely.");
+                        SetUploadStatus("Live View cũ chưa dừng được; chưa đóng session để tránh làm treo camera.");
+                        return;
+                    }
 
                     lock (cameraLock)
                     {

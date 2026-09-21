@@ -49,6 +49,8 @@ namespace photoboothC
         private readonly Thread cameraThread;
         private readonly object logLock = new();
         private DispatcherTimer? autoCloseTimer;
+        private System.Threading.Timer? liveViewIdleTimer;
+        private int liveViewIdleTimeoutMinutes;
         private DateTime autoCloseAt;
         private readonly string logFilePath = Path.Combine(
             AppContext.BaseDirectory,
@@ -80,6 +82,7 @@ namespace photoboothC
             apiClient.Timeout = TimeSpan.FromSeconds(20);
             Log($"App started. BaseDir={AppContext.BaseDirectory}");
             StartAutoCloseTimer();
+            StartLiveViewIdleTimer();
             StartWebSocketServer();
             _ = RunOnCameraThreadAsync(InitCameraAndLiveView);
         }
@@ -97,6 +100,7 @@ namespace photoboothC
 
             isLiveViewRunning = false;
             autoCloseTimer?.Stop();
+            liveViewIdleTimer?.Dispose();
             shutdown.Cancel();
             try { webSocketServer?.Stop(); } catch { }
             foreach (WebSocketClient client in clients.Values)
@@ -166,7 +170,14 @@ namespace photoboothC
         private void StartAutoCloseTimer()
         {
             PhotoBoothOptions options = PhotoBoothSettingsStore.Load();
-            int minutes = Math.Max(1, options.AutoCloseAfterMinutes);
+            int minutes = Math.Max(0, options.AutoCloseAfterMinutes);
+            if (minutes == 0)
+            {
+                txtAutoCloseCountdown.Text = "OFF";
+                Log("Auto close is disabled. Camera host will remain running.");
+                return;
+            }
+
             autoCloseAt = DateTime.Now.AddMinutes(minutes);
 
             autoCloseTimer = new DispatcherTimer

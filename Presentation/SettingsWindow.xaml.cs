@@ -21,6 +21,7 @@ public partial class SettingsWindow : Window
         txtApiKey.Text = options.ApiKey;
         txtStatusIntervalSeconds.Text = options.StatusUpdateIntervalSeconds.ToString();
         txtAutoCloseAfterMinutes.Text = options.AutoCloseAfterMinutes.ToString();
+        txtLiveViewIdleTimeoutMinutes.Text = options.LiveViewIdleTimeoutMinutes.ToString();
 
         txtStoragePublicUrl.Text = envSettings.StoragePublicUrl;
         txtStorageWebDavBaseUrl.Text = envSettings.StorageWebDavBaseUrl;
@@ -55,9 +56,15 @@ public partial class SettingsWindow : Window
             return;
         }
 
-        if (!int.TryParse(txtAutoCloseAfterMinutes.Text.Trim(), out int autoCloseMinutes) || autoCloseMinutes < 1)
+        if (!int.TryParse(txtAutoCloseAfterMinutes.Text.Trim(), out int autoCloseMinutes) || autoCloseMinutes < 0)
         {
-            MessageBox.Show(this, "Auto Close Time must be at least 1 minute.", "Setting", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(this, "Auto Close Time cannot be negative. Use 0 to keep the app running.", "Setting", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        if (!int.TryParse(txtLiveViewIdleTimeoutMinutes.Text.Trim(), out int liveViewIdleMinutes) || liveViewIdleMinutes < 0)
+        {
+            MessageBox.Show(this, "Live View Idle Time cannot be negative. Use 0 to disable sleeping.", "Setting", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
@@ -97,7 +104,8 @@ public partial class SettingsWindow : Window
             DeviceCode = txtDeviceCode.Text,
             ApiKey = txtApiKey.Text,
             StatusUpdateIntervalSeconds = intervalSeconds,
-            AutoCloseAfterMinutes = autoCloseMinutes
+            AutoCloseAfterMinutes = autoCloseMinutes,
+            LiveViewIdleTimeoutMinutes = liveViewIdleMinutes
         });
 
         EnvSettingsStore.Save(new EnvSettings

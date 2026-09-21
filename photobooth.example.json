@@ -3,6 +3,8 @@
     "BackendBaseUrl": "http://cam-dd.synology.me:8080/",
     "DeviceCode": "icool-svh",
     "ApiKey": "$2a$12$LbjKn3O1lvZ0HoZ4kxtdmuNbAasOTGHRKnDdwxJZgWKrMlfrIq/hy",
-    "StatusUpdateIntervalSeconds": 10
+    "StatusUpdateIntervalSeconds": 10,
+    "AutoCloseAfterMinutes": 0,
+    "LiveViewIdleTimeoutMinutes": 4
   }
 }
