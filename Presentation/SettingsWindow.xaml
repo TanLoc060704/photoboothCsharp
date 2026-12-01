@@ -2,12 +2,16 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Photobooth Settings"
-        Height="620"
+        Height="710"
         Width="620"
         WindowStartupLocation="CenterOwner"
         ResizeMode="NoResize">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
     <Grid Margin="18">
         <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
@@ -155,7 +159,13 @@
                        Foreground="#666"/>
         </StackPanel>
 
-        <StackPanel Grid.Row="13"
+        <TextBlock Grid.Row="13" Text="API key in tự động" VerticalAlignment="Center" Margin="0,8,12,8"/>
+        <PasswordBox x:Name="txtPrintJobsApiKey" Grid.Row="13" Grid.Column="1" Margin="0,8,0,8"/>
+
+        <TextBlock Grid.Row="14" Text="Tên máy in" VerticalAlignment="Center" Margin="0,0,12,12"/>
+        <TextBox x:Name="txtPrintJobsPrinterName" Grid.Row="14" Grid.Column="1" Margin="0,0,0,12"/>
+
+        <StackPanel Grid.Row="15"
                     Grid.ColumnSpan="2"
                     Orientation="Horizontal"
                     HorizontalAlignment="Right">
@@ -169,4 +179,5 @@
                     Click="BtnSave_Click"/>
         </StackPanel>
     </Grid>
+    </ScrollViewer>
 </Window>

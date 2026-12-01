@@ -9,5 +9,6 @@ namespace photoboothC;
 /// </summary>
 public partial class App : Application
 {
+    internal PrintJobWorker? PrintWorker { get; init; }
 }
 

@@ -6,6 +6,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Configuration;
 using System.IO;
 using System.Windows;
+using System.Net.Http.Headers;
 
 namespace photoboothC;
 
@@ -50,13 +51,44 @@ public static class Program
         builder.Services.AddHttpClient<PhotoStorageService>();
         builder.Services.AddHttpClient<PhotoBoothStatusReporter>();
         builder.Services.AddHostedService(provider => provider.GetRequiredService<PhotoBoothStatusReporter>());
+        builder.Services
+            .AddOptions<PrintJobOptions>()
+            .Bind(builder.Configuration.GetSection(PrintJobOptions.SectionName))
+            .Validate(options => Uri.TryCreate(options.BaseUrl, UriKind.Absolute, out _),
+                "PrintJobs:BaseUrl must be an absolute URL.")
+            .Validate(options => !string.IsNullOrWhiteSpace(options.PrinterName),
+                "PrintJobs:PrinterName is required.")
+            .Validate(options => options.PollIntervalSeconds > 0,
+                "PrintJobs:PollIntervalSeconds must be greater than zero.")
+            .ValidateOnStart();
+        builder.Services.AddSingleton<PrintedJobStore>();
+        builder.Services.AddSingleton<PrintJobFileLogger>();
+        builder.Services.AddHttpClient("PrintJobImages", client =>
+        {
+            client.Timeout = TimeSpan.FromSeconds(15);
+        });
+        builder.Services.AddHttpClient(nameof(PrintJobWorker), (provider, client) =>
+        {
+            PrintJobOptions options = provider.GetRequiredService<Microsoft.Extensions.Options.IOptions<PrintJobOptions>>().Value;
+            client.BaseAddress = new Uri(options.BaseUrl.TrimEnd('/') + "/");
+            client.Timeout = TimeSpan.FromSeconds(15);
+            if (!string.IsNullOrWhiteSpace(options.ApiKey))
+            {
+                client.DefaultRequestHeaders.Add("X-API-Key", options.ApiKey);
+            }
+            client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        });
+        builder.Services.AddHostedService(provider => provider.GetRequiredService<PrintJobWorker>());
+        builder.Services.AddSingleton<PrintJobWorker>(provider =>
+            ActivatorUtilities.CreateInstance<PrintJobWorker>(provider,
+                provider.GetRequiredService<System.Net.Http.IHttpClientFactory>().CreateClient(nameof(PrintJobWorker))));
 
         var webApp = builder.Build();
         webApp.MapControllers();
 
         var webTask = webApp.RunAsync();
 
-        var app = new App();
+        var app = new App { PrintWorker = webApp.Services.GetRequiredService<PrintJobWorker>() };
         app.InitializeComponent();
         app.Exit += async (_, _) =>
         {

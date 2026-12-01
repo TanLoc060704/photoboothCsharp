@@ -28,6 +28,8 @@ public partial class SettingsWindow : Window
         txtStorageWebDavUsername.Text = envSettings.StorageWebDavUsername;
         txtStorageWebDavPassword.Password = envSettings.StorageWebDavPassword;
         txtKestrelHttpUrl.Text = envSettings.KestrelHttpUrl;
+        txtPrintJobsApiKey.Password = envSettings.PrintJobsApiKey;
+        txtPrintJobsPrinterName.Text = envSettings.PrintJobsPrinterName;
     }
 
     private void BtnSave_Click(object sender, RoutedEventArgs e)
@@ -98,6 +100,12 @@ public partial class SettingsWindow : Window
             return;
         }
 
+        if (string.IsNullOrWhiteSpace(txtPrintJobsPrinterName.Text))
+        {
+            MessageBox.Show(this, "Nhập tên máy in như hiển thị trong Windows.", "Setting", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
         PhotoBoothSettingsStore.Save(new PhotoBoothOptions
         {
             BackendBaseUrl = txtBackendBaseUrl.Text,
@@ -114,7 +122,9 @@ public partial class SettingsWindow : Window
             StorageWebDavBaseUrl = txtStorageWebDavBaseUrl.Text,
             StorageWebDavUsername = txtStorageWebDavUsername.Text,
             StorageWebDavPassword = txtStorageWebDavPassword.Password,
-            KestrelHttpUrl = txtKestrelHttpUrl.Text
+            KestrelHttpUrl = txtKestrelHttpUrl.Text,
+            PrintJobsApiKey = txtPrintJobsApiKey.Password,
+            PrintJobsPrinterName = txtPrintJobsPrinterName.Text
         });
 
         MessageBox.Show(this, "Settings saved. Restart the app to apply all values.", "Setting", MessageBoxButton.OK, MessageBoxImage.Information);

@@ -10,6 +10,8 @@ public static class EnvSettingsStore
     private const string StorageWebDavUsernameKey = "Storage__WebDavUsername";
     private const string StorageWebDavPasswordKey = "Storage__WebDavPassword";
     private const string KestrelHttpUrlKey = "Kestrel__Endpoints__Http__Url";
+    private const string PrintJobsApiKey = "PrintJobs__ApiKey";
+    private const string PrintJobsPrinterNameKey = "PrintJobs__PrinterName";
 
     public static string EnvFilePath => Path.Combine(AppContext.BaseDirectory, ".env");
 
@@ -23,7 +25,9 @@ public static class EnvSettingsStore
             StorageWebDavBaseUrl = values.GetValueOrDefault(StorageWebDavBaseUrlKey, string.Empty),
             StorageWebDavUsername = values.GetValueOrDefault(StorageWebDavUsernameKey, string.Empty),
             StorageWebDavPassword = values.GetValueOrDefault(StorageWebDavPasswordKey, string.Empty),
-            KestrelHttpUrl = values.GetValueOrDefault(KestrelHttpUrlKey, string.Empty)
+            KestrelHttpUrl = values.GetValueOrDefault(KestrelHttpUrlKey, string.Empty),
+            PrintJobsApiKey = values.GetValueOrDefault(PrintJobsApiKey, string.Empty),
+            PrintJobsPrinterName = values.GetValueOrDefault(PrintJobsPrinterNameKey, new PrintJobOptions().PrinterName)
         };
     }
 
@@ -36,6 +40,8 @@ public static class EnvSettingsStore
         values[StorageWebDavUsernameKey] = settings.StorageWebDavUsername.Trim();
         values[StorageWebDavPasswordKey] = settings.StorageWebDavPassword.Trim();
         values[KestrelHttpUrlKey] = settings.KestrelHttpUrl.Trim();
+        values[PrintJobsApiKey] = settings.PrintJobsApiKey.Trim();
+        values[PrintJobsPrinterNameKey] = settings.PrintJobsPrinterName.Trim();
 
         var builder = new StringBuilder();
         foreach (KeyValuePair<string, string> item in values)

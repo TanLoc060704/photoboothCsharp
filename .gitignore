@@ -2,6 +2,7 @@
 bin/
 obj/
 artifacts/
+booth-release/
 .build-check/
 
 ## Visual Studio / Rider local files
@@ -20,6 +21,7 @@ artifacts/
 ## Local secrets
 .env
 photobooth.json
+printed_jobs.json
 
 ## OS files
 Thumbs.db

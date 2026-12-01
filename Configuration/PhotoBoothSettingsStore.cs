@@ -13,6 +13,18 @@ public static class PhotoBoothSettingsStore
 
     public static string SettingsFilePath => Path.Combine(AppContext.BaseDirectory, "photobooth.json");
 
+    internal static int LoadPrintRotation(string printerName) =>
+        LoadRoot()["PrintRotationByPrinter"]?[printerName]?.GetValue<int>() ?? 0;
+
+    internal static void SavePrintRotation(string printerName, int degrees)
+    {
+        JsonNode root = LoadRoot();
+        JsonObject rotations = root["PrintRotationByPrinter"] as JsonObject ?? new JsonObject();
+        root["PrintRotationByPrinter"] = rotations;
+        rotations[printerName] = degrees;
+        File.WriteAllText(SettingsFilePath, root.ToJsonString(WriteOptions));
+    }
+
     public static PhotoBoothOptions Load()
     {
         JsonNode root = LoadRoot();

@@ -11,4 +11,8 @@ public sealed class EnvSettings
     public string StorageWebDavPassword { get; set; } = string.Empty;
 
     public string KestrelHttpUrl { get; set; } = string.Empty;
+
+    public string PrintJobsApiKey { get; set; } = string.Empty;
+
+    public string PrintJobsPrinterName { get; set; } = new PrintJobOptions().PrinterName;
 }
